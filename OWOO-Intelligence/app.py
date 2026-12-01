@@ -1,5 +1,5 @@
 from pathlib import Path
-import os,json,io
+import os,json,logging,time
 import pandas as pd
 import numpy as np
 import altair as alt
@@ -9,35 +9,75 @@ from core.engine import prepare,purchase_prices,reconcile
 from core.analytics import coverage,monthly,supplier_codes,stock_check
 from core.inventory_analytics import inventory_health,sellthrough
 from core.planning import planning,purchase_review
+from core.presentation import NAVIGATION,export_bytes
 
 st.set_page_config(page_title='OWOO Intelligence',page_icon='📊',layout='wide')
 BLUE='#2864a3'; PALE='#a9c3df'; NAVY='#173653'
 st.markdown('''<style>
-.stApp {background:#f4f7fb;color:#203249} .block-container{padding:2.2rem 2.6rem 3rem;max-width:1700px}
+.stApp {background:#f4f7fb;color:#203249} .block-container{padding:2.5rem 2.2rem 3rem;max-width:1750px}
 [data-testid="stSidebar"]{background:#173653;color:#f5f8fc} [data-testid="stSidebar"] :is(h1,h2,h3,p,label,small,span){color:#f5f8fc!important}
 [data-testid="stSidebar"] [data-baseweb="select"] span{color:#203249!important}
 [data-testid="stSidebar"] button{background:#fff;color:#173653;border:0} [data-testid="stSidebar"] button p{color:#173653!important}
-[data-testid="stMetric"]{background:#fff;border:1px solid #dce5ef;border-top:3px solid #2864a3;padding:16px 18px;border-radius:2px}
-[data-testid="stMetricValue"]{color:#245789;font-size:1.8rem} [data-testid="stMetricLabel"]{color:#63758c}
+[data-testid="stSidebar"] [role="radiogroup"] label{padding:.25rem .35rem;border-radius:3px}
+[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked){background:#315b86}
+[data-testid="stMetric"]{background:#fff;border:1px solid #dce5ef;border-top:3px solid #2864a3;padding:16px 18px;border-radius:2px;min-height:112px}
+[data-testid="stMetricValue"]{color:#245789;font-size:clamp(1.15rem,1.8vw,1.8rem)} [data-testid="stMetricLabel"]{color:#63758c}
 [data-testid="stDataFrame"], [data-testid="stVegaLiteChart"]{background:#fff;border-radius:2px}
-h1,h2,h3{color:#173653} .stCaption{color:#687b90}
+[data-testid="stVegaLiteChart"]{border:1px solid #e1e8f0;padding:.55rem}
+h1,h2,h3{color:#173653} h1{font-size:2rem!important} h2{font-size:1.35rem!important} .stCaption{color:#687b90}
+@media(max-width:768px){.block-container{padding:2rem .8rem 2rem} [data-testid="stMetric"]{min-height:85px;padding:9px} h1{font-size:1.55rem!important}}
 </style>''',unsafe_allow_html=True)
-st.sidebar.title('OWOO Intelligence');st.sidebar.caption('THEME TEAM  /  V0.5')
-root=Path(os.environ.get('OWOO_DATA_DIR',str(ROOT/'data'))).expanduser().resolve();config=settings();sig=signature(root)
-@st.cache_data(show_spinner=False,max_entries=1)
-def cached(path,files,config_json):
-    return prepare(path,json.loads(config_json))
-if st.sidebar.button('데이터 다시 읽기',use_container_width=True):cached.clear();st.rerun()
-menu=st.sidebar.radio('분석 메뉴',['종합현황','거래처별 분석','상품별 분석','매장별 분석','재고 건전성','매입 후 판매율','창고이동 분석','부족상품·긴급발주','재고 재배치','매입 적절성 검토','AI 매출예측·사업계획','재고수불 검증','데이터 품질','설정 및 개발계획'])
-st.sidebar.caption('원본 읽기 전용 · 내부 조달/반출 분리')
+st.sidebar.title('OWOO Intelligence');st.sidebar.caption('THEME TEAM  /  V1.0')
+section=st.sidebar.radio('업무 영역',list(NAVIGATION),key='nav_section')
+menu=st.sidebar.radio('분석 메뉴',NAVIGATION[section],key='nav_'+section)
+root=Path(os.environ.get('OWOO_DATA_DIR',str(ROOT/'data'))).expanduser().resolve()
 st.title(menu)
-if not sig:st.warning('data 폴더에 원본 파일을 넣어주세요.');st.code('\n'.join(f'data/{x}/' for x in FOLDERS.values()));st.stop()
 try:
-    with st.spinner('자료 읽기 및 상품 연결 중… 최초 실행 시 전체 파일을 검사합니다.'):
-        d=cached(str(root),sig,json.dumps(config,ensure_ascii=False,sort_keys=True))
-except Exception as e:st.error(f'데이터 엔진 오류: {e}');st.stop()
+    config=settings();sig=signature(root)
+except Exception:
+    logging.exception('OWOO settings/signature error');st.error('설정 또는 데이터 폴더 접근 오류입니다. config/settings.json 및 파일 권한을 확인하세요.');st.stop()
+revision=(str(root),sig,json.dumps(config,ensure_ascii=False,sort_keys=True))
+# One shared, read-only dataset per revision. Page code must never mutate this object.
+@st.cache_resource(show_spinner=False,max_entries=1)
+def cached(path,files,config_json,_progress=None):
+    started=time.monotonic();logging.info('OWOO data preparation started: %d files',len(files))
+    result=prepare(path,json.loads(config_json),progress=_progress)
+    logging.info('OWOO data preparation complete: %.1fs',time.monotonic()-started)
+    return result
+@st.cache_data(show_spinner=False,max_entries=3)
+def calc_cached(revision,method,args,_data):
+    if method=='health':return inventory_health(_data,*args)
+    if method=='sellthrough':return sellthrough(_data,*args)
+    if method=='review':return purchase_review(_data,*args)
+    if method=='reconcile':return reconcile(_data,args[0])
+    raise ValueError('unknown calculation')
+@st.cache_data(show_spinner=False,max_entries=2)
+def forecast_cached(series,year,cut):
+    from models.forecast import business_plan
+    return business_plan(series,year,cut)
+if st.sidebar.button('데이터 다시 읽기',use_container_width=True):
+    cached.clear();calc_cached.clear();forecast_cached.clear()
+    for key in ('planning_result','recon','forecast_params'):st.session_state.pop(key,None)
+    st.rerun()
+st.sidebar.caption('원본 읽기 전용 · 내부 조달/반출 분리')
+if not sig:st.warning('data 폴더에 원본 파일을 넣어주세요.');st.code('\n'.join(f'data/{x}/' for x in FOLDERS.values()));st.stop()
+loading=st.empty()
+try:
+    progress=loading.progress(0.0,text='분석 데이터 준비 중…')
+    d=cached(*revision,_progress=lambda value,label:progress.progress(value,text=label))
+except Exception:
+    logging.exception('OWOO data engine failed');st.error('데이터 엔진 오류입니다. 관리자에게 실행 로그를 전달하고 원본 파일과 설정을 확인해 주세요.');st.stop()
+finally:
+    loading.empty()
 issues=d['issues'];manifest=d['manifest'];p=d['purchase'];s=d['sales'];stock=d['stock'];m=d['master']
+with st.sidebar.expander('데이터 기준 및 상태',expanded=False):
+    for label,frame,col in [('매입',p,'거래일'),('판매',s,'거래일'),('재고',stock,'기준일')]:
+        last=frame[col].max() if col in frame and not frame.empty else pd.NaT
+        st.caption(f'{label}: {pd.Timestamp(last).date() if pd.notna(last) else "미등록"}')
+    st.caption(f'원본 {len(sig):,}개 · 검증 경고 {len(issues):,}건')
 if not issues.empty and issues['상태'].eq('오류').any():st.warning('파일 오류 또는 기간 중복이 있습니다. 데이터 품질 메뉴를 확인하세요. 현재 결과는 부분 자료일 수 있습니다.')
+if m.empty and menu not in ('데이터 품질','설정 및 개발계획'):
+    st.error('상품마스터가 없거나 읽을 수 없어 분석을 중단했습니다. 데이터 품질 메뉴에서 확인하세요.');st.stop()
 
 def n(v):return f'{v:,.0f}' if pd.notna(v) else '—'
 def money(v):return f'{v/1e8:,.2f}억 원' if pd.notna(v) else '—'
@@ -51,21 +91,26 @@ def group(x,cols,field='공급가액'):
     if x.empty:return pd.DataFrame(columns=cols+[field])
     z=x[cols+[field]].copy();z[cols]=z[cols].replace('', '미분류/공란');return z.groupby(cols,as_index=False,dropna=False)[field].sum(min_count=1).sort_values(field,ascending=False)
 
-def safe_export(x):
-    x=x.copy()
-    for c in x.select_dtypes(include=['object','string']).columns:x[c]=x[c].map(lambda v:"'"+v if isinstance(v,str) and v.startswith(('=','+','-','@','\t','\r')) else v)
-    return x
-
 def show(x,key,limit=2000):
     if x.empty:st.info('조회 가능한 자료가 없습니다.');return
-    st.caption(f'{len(x):,}행 · 화면 최대 {limit:,}행 / 다운로드 전체')
+    # Display only a bounded page. Export the entire current filtered table on request.
+    size=100;page=1
+    if len(x)>100:
+        left,right=st.columns(2);size=left.selectbox('화면 표시 행수',[100,500,2000],index=0,key=key+'_size')
+        pages=max(1,int(np.ceil(len(x)/size)))
+        if pages>1:page=right.number_input('페이지',min_value=1,max_value=pages,value=1,key=key+'_page_'+str(pages))
+    pages=max(1,int(np.ceil(len(x)/size)))
+    page=min(int(page),pages);first=(page-1)*size
+    st.caption(f'{len(x):,}행 · {first+1:,}–{min(first+size,len(x)):,}행 표시 / 다운로드는 전체 필터 결과')
     formats={c:st.column_config.NumberColumn(format='localized') for c in x.select_dtypes(include='number').columns}
-    st.dataframe(x.head(limit),use_container_width=True,hide_index=True,column_config=formats)
-    a,b=st.columns(2)
-    a.download_button('CSV 다운로드',safe_export(x).to_csv(index=False).encode('utf-8-sig'),file_name=f'{key}.csv',mime='text/csv',key=key+'csv')
-    # XLSX serialization only on request to avoid redoing large exports each rerun.
-    if b.button('엑셀 파일 준비',key=key+'make'):
-        buf=io.BytesIO();safe_export(x).to_excel(buf,index=False,engine='openpyxl');st.download_button('XLSX 다운로드',buf.getvalue(),file_name=f'{key}.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key=key+'xlsx')
+    st.dataframe(x.iloc[first:first+size],use_container_width=True,hide_index=True,column_config=formats)
+    a,b=st.columns([1,2]);fmt=a.selectbox('다운로드 형식',['csv','xlsx'],format_func=str.upper,key=key+'_format')
+    if b.button('파일 준비',key=key+'_prepare'):
+        try:
+            with st.spinner('다운로드 파일 생성 중…'):payload=export_bytes(x,fmt)
+            st.download_button(f'{fmt.upper()} 다운로드',payload,file_name=f'{key}.{fmt}',mime='text/csv' if fmt=='csv' else 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key=key+'_download',on_click='ignore')
+        except Exception as exc:
+            logging.exception('OWOO export failed');st.error(f'파일 생성 실패: {exc}')
 
 def bar(x,cat,field='공급가액',top=12):
     if x.empty:return
@@ -75,8 +120,9 @@ def bar(x,cat,field='공급가액',top=12):
 def trend(x,kind,a,b,title):
     st.markdown('**'+title+'**');z=monthly(x,manifest,kind,a,b,blocked=('purchase' if kind=='매입현황' else 'sales') in d['blocked']);z['억원']=z['금액']/1e8
     st.altair_chart(alt.Chart(z).mark_bar(color=BLUE).encode(x=alt.X('월:O',title=None,axis=alt.Axis(labelAngle=-45)),y=alt.Y('억원:Q',title='억원'),tooltip=['월','상태',alt.Tooltip('억원:Q',format=',.2f')]).properties(height=250),use_container_width=True)
-    miss=z.loc[z['상태'].ne('완전 조회'),'월'].tolist()
+    miss=z.loc[z['상태'].eq('자료 미등록/불완전'),'월'].tolist();partial=z.loc[z['상태'].eq('금액/수량 누락 · 잠정'),'월'].tolist()
     if miss:st.caption('미등록/불완전 월 (그래프 공란): '+', '.join(miss))
+    if partial:st.caption('일부 수치 누락 · 관측금액만 표시: '+', '.join(partial))
 
 def stock_at(codes=None):
     if stock.empty:return stock,None
@@ -90,6 +136,8 @@ def snapshot_note(day):
 
 def choose_period():
     parts=[x['거래일'] for x in (p,s) if '거래일' in x];dates=pd.concat(parts,ignore_index=True).dropna() if parts else pd.Series(dtype='datetime64[ns]')
+    spans=manifest.loc[manifest['자료'].isin(['매입현황','판매현황']) & manifest['상태'].eq('읽음'),['조회시작','조회종료']].apply(pd.to_datetime,errors='coerce').dropna()
+    dates=pd.concat([dates,spans['조회시작'],spans['조회종료']],ignore_index=True).dropna()
     if dates.empty:st.warning('거래자료 없음');st.stop()
     lo,hi=dates.min().date(),dates.max().date();years=list(range(hi.year,lo.year-1,-1))
     c=st.columns([1,1,2]);yr=c[0].selectbox('분석연도',years+['전체']);period=c[1].selectbox('기간',['공통 실적 기간','전체 기간','1~6월','7~8월','9~12월','직접 지정'] if yr!='전체' else ['전체 기간','직접 지정'])
@@ -97,8 +145,9 @@ def choose_period():
     else:
         mm={'1~6월':(1,6),'7~8월':(7,8),'9~12월':(9,12)}.get(period,(1,12));a=max(lo,pd.Timestamp(yr,mm[0],1).date());b=min(hi,(pd.Timestamp(yr,mm[1],1)+pd.offsets.MonthEnd(0)).date())
     if period=='공통 실적 기간':
-        complete=[q for q in pd.period_range(a,b,freq='M') if coverage(manifest,'매입현황',q.start_time,q.end_time.normalize()) and coverage(manifest,'판매현황',q.start_time,q.end_time.normalize())]
+        complete=[q for q in pd.period_range(a,b,freq='M') if not {'purchase','sales'} & d['blocked'] and coverage(manifest,'매입현황',q.start_time,q.end_time.normalize()) and coverage(manifest,'판매현황',q.start_time,q.end_time.normalize())]
         if complete:b=min(b,complete[-1].end_time.date())
+        else:st.warning('공통으로 완전 조회된 월이 없습니다. 전체 기간 또는 직접 지정을 선택하세요.');st.stop()
     if a>b:st.info('선택한 기간의 자료가 없습니다.');st.stop()
     if period=='직접 지정':
         dr=c[2].date_input('조회기간',(a,b),min_value=lo,max_value=hi)
@@ -108,31 +157,35 @@ def choose_period():
     return a,b
 
 if menu in ['종합현황','거래처별 분석','상품별 분석','매장별 분석']:
-    a,b=choose_period();pp=tx(p,a,b);ss=external(tx(s,a,b));cat=st.selectbox('대분류',['전체']+sorted(set(m.get('대분류',[]))-{'' ,'전체'}));subopts=sorted(set(subfilter(m,'대분류',cat).get('소분류',[]))-{'' ,'전체'});sub=st.selectbox('소분류',['전체']+subopts)
+    a,b=choose_period();pp=tx(p,a,b);ss=external(tx(s,a,b));fl,fr=st.columns(2);cat=fl.selectbox('대분류',['전체']+sorted(set(m.get('대분류',[]))-{'' ,'전체'}));subopts=sorted(set(subfilter(m,'대분류',cat).get('소분류',[]))-{'' ,'전체'});sub=fr.selectbox('소분류',['전체']+subopts)
     def cf(x):return subfilter(subfilter(x,'대분류',cat),'소분류',sub)
     pp,ss=cf(pp),cf(ss);st.caption('공급가액(VAT 제외) · 정상 매출은 내부 반출 제외 · 조달은 내부 입고 포함')
+    gaps=[f'{label} {int(f["공급가액"].isna().sum()):,}행' for label,f in [('조달',pp),('정상 매출',ss)] if not f.empty and f['공급가액'].isna().any()]
+    if gaps:st.caption('공급가액 미확정: '+', '.join(gaps)+' · 금액 지표는 확보 금액 기준 잠정치')
     for kind in ('매입현황','판매현황'):
         if not coverage(manifest,kind,a,b) or ('purchase' if kind=='매입현황' else 'sales') in d['blocked']:st.warning(f'{kind}: 선택 기간에 미등록/불완전 조회 구간이 있습니다. 표시 합계는 확보 자료만의 실적입니다.')
     if menu=='종합현황':
         prev_a=pd.Timestamp(a)-pd.DateOffset(years=1);prev_b=pd.Timestamp(b)-pd.DateOffset(years=1)
         ps=cf(external(tx(s,prev_a,prev_b)));prior=amount(ps);current=amount(ss)
-        ok=coverage(manifest,'판매현황',a,b) and coverage(manifest,'판매현황',prev_a,prev_b) and 'sales' not in d['blocked']
-        delta=f'{(current/prior-1)*100:+.1f}%' if ok and pd.notna(prior) and prior>0 and pd.notna(current) else None
+        ok=coverage(manifest,'판매현황',a,b) and coverage(manifest,'판매현황',prev_a,prev_b) and 'sales' not in d['blocked'] 
+        partial_amount=any(not f.empty and f['공급가액'].isna().any() for f in (ss,ps))
+        delta=(f'{(current/prior-1)*100:+.1f}%'+(' (잠정)' if partial_amount else '')) if ok and pd.notna(prior) and prior>0 and pd.notna(current) else None
         c=st.columns(4);c[0].metric('외부 정상 매출',money(current),delta);c[1].metric('전체 조달액',money(amount(pp)));c[2].metric('외부 직접 매입',money(amount(external(pp))));c[3].metric('내부 조달',money(amount(internal(pp))))
-        st.caption('전년 동기 증감률은 두 기간의 조회범위가 모두 완전한 경우만 표시')
+        st.caption('전년 동기 증감률은 두 기간의 조회범위가 완전한 경우 표시. 공급가액 누락 시 관측금액 기준 잠정 비교')
         left,right=st.columns(2)
         with left:trend(ss,'판매현황',a,b,'월별 정상 매출')
         with right:trend(pp,'매입현황',a,b,'월별 전체 조달')
         if ok:
             q=monthly(ss,manifest,'판매현황',a,b);r=monthly(ps,manifest,'판매현황',prev_a,prev_b);q['구분']='선택기간';r['구분']='전년 동기';q['순서']=range(len(q));r['순서']=range(len(r));z=pd.concat([q,r]);z['억원']=z['금액']/1e8
-            st.subheader('동일 기간 매출 비교');st.altair_chart(alt.Chart(z).mark_bar().encode(x=alt.X('순서:O',title='기간 내 월 순서',axis=alt.Axis(labelExpr='datum.value + 1')),xOffset='구분:N',y='억원:Q',color=alt.Color('구분:N',scale=alt.Scale(domain=['전년 동기','선택기간'],range=[PALE,BLUE])),tooltip=['월','구분','억원']).properties(height=270),use_container_width=True)
+            st.subheader('동일 기간 매출 비교'+(' · 잠정' if partial_amount else ''));st.altair_chart(alt.Chart(z).mark_bar().encode(x=alt.X('순서:O',title='기간 내 월 순서',axis=alt.Axis(labelExpr='datum.value + 1')),xOffset='구분:N',y='억원:Q',color=alt.Color('구분:N',scale=alt.Scale(domain=['전년 동기','선택기간'],range=[PALE,BLUE])),tooltip=['월','구분','억원']).properties(height=270),use_container_width=True)
         l,r=st.columns(2)
         with l:
             st.subheader('상품군별 매출');bar(group(ss,['대분류']),'대분류')
         with r:
             st.subheader('매장·창고별 매출 TOP 10');bar(group(ss,['창고명']),'창고명',top=10)
-        st.subheader('데이터 상태');st.caption('재고 및 공급처 귀속은 별도 메뉴에서 확인합니다. 부족상품·재배치·매입 적절성은 별도 메뉴에서 조건부로 검토할 수 있습니다.')
-        show(stock_check(d),'stock_check_overview')
+        st.subheader('데이터 상태');status=st.columns(3);status[0].metric('원본 파일',f'{len(sig):,}개');status[1].metric('상품마스터',f'{len(m):,}개');status[2].metric('검증 항목',f'{len(issues):,}건');st.caption('재고 및 공급처 귀속은 별도 메뉴에서 확인합니다. 부족상품·재배치·매입 적절성은 별도 메뉴에서 조건부로 검토할 수 있습니다.')
+        with st.expander('재고 기준일별 합계 검증'):
+            show(stock_check(d),'stock_check_overview')
     elif menu=='거래처별 분석':
         mode=st.radio('조달 경로',['전체','외부','내부'],horizontal=True);pool=pp if mode=='전체' else external(pp) if mode=='외부' else internal(pp)
         st.subheader('조달처별 매입금액');bar(group(pool,['거래처통합명']),'거래처통합명');show(group(pool,['거래유형','거래처통합명']),'partner_summary')
@@ -164,7 +217,7 @@ if menu in ['종합현황','거래처별 분석','상품별 분석','매장별 �
         c=st.columns(4);c[0].metric('조달수량',n(amount(x,'수량')));c[1].metric('정상 판매수량',n(amount(y,'수량')));c[2].metric('정상 매출',money(amount(y)));c[3].metric('전산재고',n(amount(q,'재고수량')))
         st.caption('고유 품목코드 연결 행 기준 · 미확정 판매 제외')
         if not y.empty and model!='전체 검색 결과':
-            h=group(y,['COLOR','SIZE'],'수량');st.subheader('색상 × 사이즈 판매량');st.altair_chart(alt.Chart(h).mark_rect().encode(x='SIZE:N',y='COLOR:N',color=alt.Color('수량:Q',scale=alt.Scale(scheme='blues')),tooltip=['COLOR','SIZE','수량']).properties(height=min(500,max(180,h['COLOR'].nunique()*25))),use_container_width=True)
+            h=group(y,['COLOR','SIZE'],'수량').head(250);st.subheader('색상 × 사이즈 판매량 (최대 250개 조합)');st.altair_chart(alt.Chart(h).mark_rect().encode(x='SIZE:N',y='COLOR:N',color=alt.Color('수량:Q',scale=alt.Scale(scheme='blues')),tooltip=['COLOR','SIZE','수량']).properties(height=min(500,max(180,h['COLOR'].nunique()*25))),use_container_width=True)
         l,r=st.columns(2)
         with l:st.subheader('판매수량 상위 매장');bar(group(y,['창고명'],'수량'),'창고명','수량')
         with r:st.subheader('창고별 재고');bar(group(q,['창고명'],'재고수량'),'창고명','재고수량')
@@ -182,7 +235,7 @@ elif menu=='재고 건전성':
     if stock.empty:st.info('재고 자료 없음');st.stop()
     day=st.selectbox('재고 기준일',sorted(stock['기준일'].unique(),reverse=True),format_func=lambda v:str(pd.Timestamp(v).date()))
     snapshot_note(day);window=st.selectbox('장기 미판매 검토 기준 (일)',[30,60,90,180,365],index=3)
-    with st.spinner('창고별 판매 이력과 재고 대조 중…'):h=inventory_health(d,day,window)
+    with st.spinner('창고별 판매 이력과 재고 대조 중…'):h=calc_cached(revision,'health',(day,window),d)
     if h.empty:st.info('양수 재고가 없습니다.');st.stop()
     l,r=st.columns(2);wh=l.multiselect('창고 (미선택 전체)',sorted(h['창고명'].unique()));cats=r.multiselect('대분류 (미선택 전체)',sorted(h['대분류'].dropna().unique()) if '대분류' in h else [])
     if wh:h=h[h['창고명'].isin(wh)]
@@ -208,7 +261,7 @@ elif menu=='매입 후 판매율':
     if len(days)<2:st.info('재고 스냅샷 두 시점 이상 필요');st.stop()
     c=st.columns(2);b=c[0].selectbox('기말 재고 기준일',days[1:][::-1],format_func=lambda v:str(pd.Timestamp(v).date()));starts=[x for x in days if x<b];a=c[1].selectbox('기초 재고 기준일',starts[::-1],format_func=lambda v:str(pd.Timestamp(v).date()))
     st.caption('기초 기준일 당일 제외 · 기말 당일 포함 · 모든 원본 창고를 동일 범위라고 가정 · 내부 조달 포함, 정상 판매와 내부 반출 구분')
-    with st.spinner('기초·기말과 거래내역 대조 중…'):z,complete,unresolved=sellthrough(d,a,b)
+    with st.spinner('기초·기말과 거래내역 대조 중…'):z,complete,unresolved=calc_cached(revision,'sellthrough',(a,b),d)
     if z.empty:st.info('분석 대상 없음');st.stop()
     st.warning('조건부 범위이며 실제 매입 로트의 판매율이 아닙니다. 부서 범위와 이관 중복 미확정, 미연결 거래 영향 가능. 신규 발주 확정에 사용하지 마세요.')
     if not complete:st.error('조회기간이 불완전하여 추정 판매율 계산을 중단했습니다. 관측된 수량만 표시합니다.')
@@ -260,10 +313,10 @@ elif menu in ['부족상품·긴급발주','재고 재배치']:
     if not wh:st.info('검토 창고를 선택하세요.');st.stop()
     with st.form('plan_params'):
         c=st.columns(4);lead=c[0].number_input('납기 가정(일)',min_value=1,max_value=180,value=7);safety=c[1].number_input('안전재고(일)',min_value=0,max_value=90,value=7);review=c[2].number_input('발주 주기(일)',min_value=1,max_value=90,value=14);window=c[3].selectbox('최근 판매 조회일수',[14,30,60,90],index=1)
-        method=st.radio('수요 기준',['최근 판매속도','전년 동일 예정기간'],horizontal=True)
+        method=st.radio('수요 기준',['전년 동일 예정기간','최근 판매속도'],horizontal=True)
         st.caption('전년 동일 예정기간: 기준일 다음날부터 납기+안전+발주주기에 해당하는 기간을 1년 전으로 이동하여 비교. 최근 판매속도는 계절 변화에 취약합니다.')
         submitted=st.form_submit_button('검토 목록 계산',type='primary')
-    params=(sig,json.dumps(config,ensure_ascii=False,sort_keys=True),str(day),tuple(wh),int(lead),int(safety),int(review),int(window),method)
+    params=(revision,str(day),tuple(wh),int(lead),int(safety),int(review),int(window),method)
     if submitted:
         with st.spinner('품목별 수요·재고 및 중복 없는 재배치 계산 중…'):
             st.session_state['planning_result']=(params,planning(d,day,wh,lead,safety,review,window,method))
@@ -304,7 +357,7 @@ elif menu=='매입 적절성 검토':
     c=st.columns(2);b=c[0].selectbox('기말 기준일',days[1:][::-1],format_func=lambda v:str(pd.Timestamp(v).date()));a=c[1].selectbox('기초 기준일',[v for v in days if v<b],format_func=lambda v:str(pd.Timestamp(v).date()))
     l,r=st.columns(2);low=l.slider('과다 검토: 추정 최대 판매율 이하 (%)',0,70,40);high=r.slider('높은 판매율: 추정 최소 판매율 이상 (%)',71,100,90)
     st.warning('실제 발주일·발주잔량·품절일이 없어 과다/과소 의심을 선별하는 화면입니다. 연간 적절성은 연초·연말 스냅샷 필요. 현재는 선택한 스냅샷 사이의 전산 조달 실적만 평가합니다. 모든 원본 창고 동일 범위 가정.')
-    with st.spinner('기초·기말 및 거래 수불 대조 중…'):z,complete,unresolved=purchase_review(d,a,b,low,high)
+    with st.spinner('기초·기말 및 거래 수불 대조 중…'):z,complete,unresolved=calc_cached(revision,'review',(a,b,low,high),d)
     if z.empty:st.info('평가 대상 없음');st.stop()
     if not complete:st.error('거래 조회기간 불완전: 평가 유보')
     st.caption(f'미연결 거래 {unresolved:,}행 · 정상 판매율은 내부 반출 제외 · 실제 공급처별 판매 로트 미확정')
@@ -325,8 +378,11 @@ elif menu=='AI 매출예측·사업계획':
     years=[cut.year+1,cut.year];year=cols[1].selectbox('계획 연도',years)
     miss=external(s);miss=miss[miss['거래일'].le(cut)];missn=int(miss['공급가액'].isna().sum())
     if missn:st.warning(f'학습 기준일까지 정상 판매 공급가액 미확정 {missn:,}행. '+('확보 금액만 합산한 잠정 실적으로 학습합니다.' if allow else '해당 날짜는 학습 및 완전 월에서 제외합니다.'))
-    @st.cache_data(show_spinner=False,max_entries=3)
-    def forecast_cached(series,year,cut):return business_plan(series,year,cut)
+    params=(revision,bool(allow),year,str(cut))
+    if st.button('예측 모델 계산 / 갱신',type='primary'):
+        st.session_state['forecast_params']=params
+    if st.session_state.get('forecast_params')!=params:
+        st.info('학습 기준과 계획연도를 확인한 뒤 예측 모델 계산을 눌러주세요.');st.stop()
     with st.spinner('일별 LSTM 학습 및 시간순 검증 중…'):plan,bt,scores,meta,hist=forecast_cached(series,year,cut)
     if plan.empty:st.warning('예측 가능 자료가 없습니다.');st.stop()
     st.subheader('01. 예측 모형 검증')
@@ -385,9 +441,9 @@ elif menu=='재고수불 검증':
     st.warning('잠정 계산입니다. 기초 기준일 당일 제외·기말 당일 포함 가정, HQ 매입 가정, 폐기 창고 미확인, 이관과 이동의 중복 가능성 및 미연결 거래가 존재합니다. 발주 확정에 사용하지 마세요.')
     exclude=st.multiselect('잠정 계산에서 제외할 창고',d['warehouses'],default=[x for x in config['excluded_warehouses'] if x in d['warehouses']]);cfg={**config,'excluded_warehouses':exclude}
     if st.button('잠정 수불 계산',type='primary'):
-        r=reconcile(d,cfg);st.session_state['recon']=(sig,tuple(exclude),r)
+        r=calc_cached(revision,'reconcile',(cfg,),d);st.session_state['recon']=(revision,tuple(exclude),r)
     result=st.session_state.get('recon')
-    if result is not None and result[:2]==(sig,tuple(exclude)):
+    if result is not None and result[:2]==(revision,tuple(exclude)):
         r=result[2]
         if not r.empty:
             st.dataframe(r.groupby(['시작','종료'],as_index=False)[['기초','조달','반출','이동입고','이동출고','자가사용','폐기','계산기말','기말','차이']].sum(),use_container_width=True,hide_index=True)
@@ -408,5 +464,5 @@ elif menu=='데이터 품질':
 else:
     st.subheader('현재 설정 (읽기 전용)');st.json(config);st.caption('config/settings.json을 수정하면 다음 실행 시 반영됩니다.')
     st.subheader('인식 창고');st.dataframe(pd.DataFrame({'창고명':d['warehouses']}),hide_index=True)
-    st.subheader('개발 계획');st.write('V0.5 LSTM/사업계획 → V1.0 권한 및 배포')
-    st.warning('V0.5에는 실시간 발주, 실제 로트 추적, 원가 확정 및 자체 접근 권한 인증이 아직 없습니다. AI 예측은 검토용입니다. 비공개 앱에서 검증 후 사용하세요.')
+    st.subheader('운영 안내');st.write('V1.0 · 기존 분석 기능 유지 / 데이터·화면 최적화 / 운영 검증')
+    st.warning('실시간 발주, 실제 로트 추적, 확정 원가 및 자체 로그인은 제공하지 않습니다. Streamlit 비공개 앱 및 승인된 계정으로 접근을 제한하세요. AI 예측은 검토용입니다.')

@@ -94,12 +94,15 @@ def parse_table(rows,k,p,sheet,issues):
     df['원본행']=range(found+2,found+2+len(df));df['원본파일']=p.name;df['시트']=sheet
     title=' '.join(clean(v) for r in rows[:found] for v in r)
     if k not in ('master','stock'):
-        slip=df['일자-No.'].str.fullmatch(r'20\d{2}[./-]\d{1,2}[./-]\d{1,2}\s*-\s*\d+'); df['거래일']=pd.to_datetime(df['일자-No.'].where(slip,'').map(as_date)); valid=df['거래일'].notna()
+        slip=df['일자-No.'].str.fullmatch(r'20\d{2}[./-]\d{1,2}[./-]\d{1,2}\s*-\s*\d+'); date_text=df['일자-No.'].where(slip,'').str.extract(r'^(20\d{2}[./-]\d{1,2}[./-]\d{1,2})',expand=False).fillna(''); df['거래일']=pd.to_datetime(date_text.map({v:as_date(v) for v in date_text.unique()})); valid=df['거래일'].notna()
         bad=~valid & df['일자-No.'].ne('') & ~df['일자-No.'].str.contains(r'합계|소계|출력|오전|오후|총계|\s계$',regex=True)
         if bad.any():issue(issues,k,p.name,'날짜해석불가','거래일 해석 불가 행 제외',int(bad.sum()))
         df=df.loc[valid].copy()
     else:
         code=df['품목코드']; df=df.loc[code.ne('') & ~code.str.contains(r'^(?:합계|총계|소계|출력)|^20\d\d[/.-]\d',regex=True)].copy()
+    if k=='master':
+        for c in ('모델번호','COLOR','SIZE','기존 분류'):
+            if c not in df:df[c]=''
     if k!='stock':
         for c in ['수량','단가','공급가액','부가세','합계','입고단가','출고단가','금액','금액(수량*입고단가)']:
             if c in df:
@@ -125,8 +128,15 @@ def stock_table(df,p,issues):
     if chk.any():issue(issues,'stock',p.name,'창고합계차이','창고 합계와 전산 합계 불일치',int(chk.sum()))
     df['기준일']=d
     ids=['기준일','품목코드','품목명','바코드','원본파일','원본행','시트']
-    long=df.melt(id_vars=[c for c in ids if c in df],value_vars=wh,var_name='창고명',value_name='재고수량')
-    long=long.loc[long["재고수량"].ne(0) | ~long["창고명"].duplicated()].copy()
+    # Keep the original sparse semantics (nonzero positions plus first row per warehouse),
+    # without materializing the full SKU × warehouse Cartesian product.
+    parts=[];idcols=[c for c in ids if c in df]
+    for col in wh:
+        keep=df[col].ne(0).to_numpy()
+        if len(keep):keep[0]=True
+        part=df.loc[keep,idcols+[col]].rename(columns={col:'재고수량'}).copy()
+        part['창고명']=col;parts.append(part[idcols+['창고명','재고수량']])
+    long=pd.concat(parts,ignore_index=True)
     return long,df[[c for c in ids+['합계','출고단가'] if c in df]].copy(),d
 
 def visitor_table(rows,p,sheet):
@@ -146,13 +156,15 @@ def visitor_table(rows,p,sheet):
             out.append({'월':pd.Timestamp(y-(tag=='전년도'),month,1),'시설명':n,'입장객수':v,'원본파일':p.name,'원본행':i,'시트':sheet})
     return pd.DataFrame(out)
 
-def load(root):
-    groups=discover(root);issues=[];manifest=[];frames={k:[] for k in FOLDERS};totals=[];periods={k:[] for k in FOLDERS};stock_seen=set()
+def load(root,progress=None):
+    groups=discover(root);total_files=sum(map(len,groups.values()));processed=0;issues=[];manifest=[];frames={k:[] for k in FOLDERS};totals=[];periods={k:[] for k in FOLDERS};stock_seen=set()
     for k,paths in groups.items():
         if not paths:issue(issues,k,'','파일누락','자료 폴더에 CSV/XLSX 없음',severity='오류');continue
         if k=='master' and len(paths)!=1:
             issue(issues,k,'','마스터복수','최신 상품마스터 1개만 남겨주세요',len(paths),'오류');continue
         for p in paths:
+            if progress:progress(.02+.72*processed/max(1,total_files),f'{FOLDERS[k]} 읽기 · {processed+1}/{total_files} 파일')
+            processed+=1
             per=[];tt=[];meta=[]
             try:
                 for sheet,rows,enc in read_sheets(p):
@@ -191,6 +203,7 @@ def load(root):
                 for sheet,enc,n,lo,hi,a,b in meta:manifest.append(dict(자료=FOLDERS[k],파일=p.name,시트=sheet,형식=enc,행수=n,최초거래일=lo,최종거래일=hi,조회시작=a,조회종료=b,상태='읽음'))
             except Exception as e:
                 issue(issues,k,p.name,'읽기실패',str(e),severity='오류');manifest.append(dict(자료=FOLDERS[k],파일=p.name,상태='오류'))
+    if progress:progress(.75,'조회기간 및 파일 중복 확인')
     blocked=set()
     for k,ps in periods.items():
         ps.sort(key=lambda x:x[0]);last=None
@@ -206,5 +219,5 @@ def load(root):
     data={k:pd.concat(v,ignore_index=True) if v else pd.DataFrame() for k,v in frames.items()}
     for k in blocked:data[k]=pd.DataFrame()
     data['stock_totals']=pd.concat(totals,ignore_index=True) if totals else pd.DataFrame()
-    data['manifest']=pd.DataFrame(manifest);data['issues']=issues;data['blocked']=blocked
+    data['manifest']=pd.DataFrame(manifest,columns=['자료','파일','시트','형식','행수','최초거래일','최종거래일','조회시작','조회종료','상태']);data['issues']=issues;data['blocked']=blocked
     return data

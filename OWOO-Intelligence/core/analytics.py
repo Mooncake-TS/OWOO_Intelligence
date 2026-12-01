@@ -22,7 +22,9 @@ def monthly(frame, manifest, kind, start, end, field='공급가액', blocked=Fal
         x=frame[frame['거래일'].between(a,b)] if not frame.empty else frame
         val=x[field].sum(min_count=1) if not x.empty else (0 if complete else np.nan)
         # Partial periods are never represented as complete observations.
-        out.append({'월':str(month),'금액':val if complete else np.nan,'관측금액':val,'상태':'완전 조회' if complete else '자료 미등록/불완전'})
+        missing=not x.empty and x[field].isna().any()
+        status='자료 미등록/불완전' if not complete else '금액/수량 누락 · 잠정' if missing else '완전 조회'
+        out.append({'월':str(month),'금액':val if complete else np.nan,'관측금액':val,'상태':status})
     return pd.DataFrame(out)
 
 

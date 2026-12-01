@@ -32,8 +32,8 @@ def link(df,master):
     return out
 
 
-def prepare(root,cfg):
-    d=load(root);m=d['master'];issues=d['issues'];internal={partnerkey(x) for x in cfg['internal_partners']}
+def prepare(root,cfg,progress=None):
+    d=load(root,progress=progress);m=d['master'];issues=d['issues'];internal={partnerkey(x) for x in cfg['internal_partners']}
     if not m.empty:
         for field in ['품목코드','바코드']:
             dup=m.loc[m[field].ne('') & m[field].duplicated(False),field].nunique()
@@ -41,7 +41,8 @@ def prepare(root,cfg):
         for f in ['바코드','대분류','소분류']:
             n=m[f].eq('').sum()
             if n:issue(issues,'master','',f+' 공란','공란 품목 수',int(n))
-    for k in ('purchase','sales','transfer','self_use','disposal','stock'):
+    for i,k in enumerate(('purchase','sales','transfer','self_use','disposal','stock')):
+        if progress:progress(.78+.20*i/6,f'상품 연결 및 거래 분류 · {i+1}/6')
         d[k]=link(d[k],m);x=d[k]
         if x.empty:continue
         for col in ('창고명','출고창고명','입고창고명'):
@@ -69,7 +70,9 @@ def prepare(root,cfg):
     if not d['visitors'].empty:
         v=d['visitors'];du=v.duplicated(['월','시설명'],False)
         if du.any():issue(issues,'visitors','','입장객 중복','월/시설 중복 행은 임의 합산 금지',int(du.sum()))
-    d['issues']=pd.DataFrame(issues,columns=['자료','파일','유형','내용','건수','상태']);return d
+    d['issues']=pd.DataFrame(issues,columns=['자료','파일','유형','내용','건수','상태'])
+    if progress:progress(1.0,'자료 검증 완료')
+    return d
 
 
 def purchase_prices(x):
