@@ -3,7 +3,7 @@ import numpy as np
 import pandas as pd
 from .analytics import coverage, monthly, supplier_sets
 from .supplier_inventory import candy_codes, quantity_filter, interval
-from .flow_insights import names_for_models, paired_prices, profit_estimates, seasonal_projection
+from .flow_insights import names_for_models, paired_prices, profit_estimates, category_projection
 
 
 def total(x, field, complete=True):
@@ -188,7 +188,8 @@ def build_flow(d, cfg, partner, a, b, exclude_candy=True):
     # Compare profit on matched SKU quantities rather than one blended price.
     historical_sales=s.loc[s['거래일'].le(day)&~s['내부거래']&s['연결품목코드'].isin(codes)] if pd.notna(day) and not s.empty else s.iloc[:0]
     profit=profit_estimates(y,z,reference_prices(b),paired_prices(historical_sales),complete['sales'])
-    forecast=seasonal_projection(s,z,d['manifest'],d['blocked'],day,codes)
+    all_snapshot=d['stock'].loc[d['stock']['기준일'].eq(day)&~d['stock']['품목코드'].isin(excluded)] if pd.notna(day) else d['stock'].iloc[:0]
+    forecast=category_projection(s,z,all_snapshot,d['master'],d['manifest'],d['blocked'],day,cfg)
     return dict(
         totals=totals,
         averages={'평균매입단가': avg_purchase, '평균판매단가': avg_sales},

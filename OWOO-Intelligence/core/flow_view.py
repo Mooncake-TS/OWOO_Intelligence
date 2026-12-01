@@ -208,17 +208,17 @@ def hero_flow(r,partner,dr):
     nodes[2]=block('03 / STOCK','어디에 얼마나 남았나요?',qty(t['재고수량']),won(t['참고재고금액']),f'본사 {hq} / 본사 외 {other_qty}\n기준일 {day} · 참고 재고원가','#258B80')
     forecast_label=(f['months100'] or '36개월 내 미소진') if not f['curve'].empty else '판단 유보'
     forecast_sub=(f"90% 소진: {f['months90'] or '36개월 내 미도달'}") if not f['curve'].empty else '재고·판매 자료 확인 필요'
-    forecast_detail=f"재고 기준일 {day}부터\n36개월 후 잔량 {qty(f['remaining'])}" if not f['curve'].empty else '추정 불가'
+    forecast_detail=f"재고 기준일 {day}부터\n36개월 후 잔량 {qty(f['remaining'])} · 재고비중 기준" if not f['curve'].empty else '추정 불가'
     nodes.append(block('04 / FORECAST','다 팔려면 얼마나 걸릴까요?',forecast_label,forecast_sub,forecast_detail,'#8A6B34'))
     arrow='<div style="display:flex;align-items:center;color:#9AACBF;font-size:30px;font-weight:600;padding:0 7px" aria-hidden="true">→</div>'
     st.markdown(f'<div style="background:white;border:1px solid #E1E7EF;border-radius:12px;overflow:hidden;padding:16px 18px"><div style="font-size:14px;color:#64748B;margin-bottom:12px"><strong style="color:#24354B">{e(partner)}</strong>　{e(dr[0])} ~ {e(dr[1])}　|　기초 참고재고 <strong>{e(qty(t["기초수량"]))}</strong> ({e(opening+partial)})</div><div style="display:flex;flex-wrap:wrap;gap:0;align-items:stretch">{arrow.join(nodes)}</div></div>',unsafe_allow_html=True)
     st.caption('화살표는 업무 흐름을 나타냅니다. 기초재고·기타 반출·재고 기준일 차이 때문에 매입－판매가 전산재고와 반드시 같지는 않습니다. 기초는 시작일 이전/당일 스냅샷의 참고값입니다.')
     st.markdown('**판매로 얻은 이익과 남은 재고의 가치**')
-    entries=[('이익 산정 대상 판매금액',p['이익산정매출'],BLUE),('추정 판매원가',p['추정판매원가'],PALE),('추정 매출총이익',p['추정실현이익'],'#278D80'),('재고 예상매출',p['재고예상매출'],BLUE),('예상매출 대응원가',p['예상매출대응원가'],PALE),('재고 예상 매출총이익',p['재고예상이익'],'#278D80')]
+    entries=[('판매금액',p['이익산정매출'],BLUE),('판매원가',p['추정판매원가'],PALE),('매출총이익',p['추정실현이익'],'#278D80'),('재고 예상매출',p['재고예상매출'],BLUE),('대응원가',p['예상매출대응원가'],PALE),('재고 예상이익',p['재고예상이익'],'#278D80')]
     z=pd.DataFrame(entries,columns=['항목','금액','색상']);z['라벨']=z['금액'].map(won)
     if z['금액'].notna().any():
-        base=alt.Chart(z).encode(y=alt.Y('항목:N',sort=z['항목'].tolist(),title=None),x=alt.X('금액:Q',title='금액(원)',axis=alt.Axis(format=',.0f'),scale=alt.Scale(domain=chart_domain(z['금액']))),tooltip=['항목',alt.Tooltip('금액:Q',format=',.0f')]);bars=base.mark_bar(cornerRadiusEnd=4).encode(color=alt.Color('색상:N',scale=None,legend=None));pos=base.transform_filter(alt.datum['금액']>=0).mark_text(align='left',dx=5,fontSize=14,fontWeight='bold',color=INK).encode(text='라벨:N');neg=base.transform_filter(alt.datum['금액']<0).mark_text(align='right',dx=-5,fontSize=14,fontWeight='bold',color=INK).encode(text='라벨:N');display_chart((bars+pos+neg).properties(height=265))
-    st.caption(f"판매 이익 계산 가능 수량 {qty(p['판매원가적용수량'])} / {qty(p['판매원가대상수량'])}(절대수량) · 재고 예상이익 계산 가능 {qty(p['재고예상적용수량'])} / {qty(p['재고예상대상수량'])}(양수재고). 매출총이익 추정이며 인건비 등 제외, 미확정 단가·수량은 제외. 재고 예상매출은 가격 유지 및 전량 판매 가정, 확정 수익 아님.")
+        base=alt.Chart(z).encode(y=alt.Y('항목:N',sort=z['항목'].tolist(),title=None,axis=alt.Axis(labelLimit=220)),x=alt.X('금액:Q',title='금액(원)',axis=alt.Axis(format=',.0f'),scale=alt.Scale(domain=chart_domain(z['금액']))),tooltip=['항목',alt.Tooltip('금액:Q',format=',.0f')]);bars=base.mark_bar(cornerRadiusEnd=4).encode(color=alt.Color('색상:N',scale=None,legend=None));pos=base.transform_filter(alt.datum['금액']>=0).mark_text(align='left',dx=5,fontSize=14,fontWeight='bold',color=INK).encode(text='라벨:N');neg=base.transform_filter(alt.datum['금액']<0).mark_text(align='right',dx=-5,fontSize=14,fontWeight='bold',color=INK).encode(text='라벨:N');display_chart((bars+pos+neg).properties(height=265))
+    st.caption(f"판매 이익 계산 가능 수량 {qty(p['판매원가적용수량'])} / {qty(p['판매원가대상수량'])}(절대수량) · 재고 예상이익 계산 가능 {qty(p['재고예상적용수량'])} / {qty(p['재고예상대상수량'])}(양수재고). 그래프의 판매금액은 원가 산정 가능한 판매분만 포함합니다. 원가와 이익은 추정치이며 인건비 등 제외, 미확정 단가·수량은 제외. 재고 예상매출은 가격 유지 및 전량 판매 가정, 확정 수익 아님.")
 
 
 def stock_distribution(r):
@@ -244,10 +244,25 @@ def forecast_view(r):
     all_text=f['months100'] or f'{f["horizon"]}개월 내 전량 소진 어려움'
     if r['missing_snapshot']:all_text+=' (확인 재고만)'
     ninety=f['months90'] or f'{f["horizon"]}개월 내 미도달'
-    st.markdown(f'<div style="background:white;border-left:5px solid #258B80;padding:18px 23px;border-radius:7px"><div style="color:#64748B;font-size:13px;font-weight:700">재고 기준일 {html.escape(day)}에서 시작하는 소진 시뮬레이션</div><div style="font-size:clamp(21px,2.5vw,32px);font-weight:800;color:#24354B;margin:8px 0">{html.escape(all_text)}</div><div style="font-size:16px;color:#258B80;font-weight:700">90% 소진 예상: {html.escape(ninety)}　|　{f["horizon"]}개월 후 예상 잔량: {html.escape(qty(f["remaining"]))}</div></div>',unsafe_allow_html=True)
-    st.caption(f"{f['basis']} · 양수 보유재고 {qty(f['positive'])} · 음수재고 {qty(f['negative'])} 제외 · 판매속도 미확정 {qty(f['unknown'])} · 판매 이력상 수요 없음 {qty(f['no_demand'])}. 추가 매입 없이 과거 계절별 수요가 반복되고 창고 간 공급이 가능하다는 가정. 기준일 이후 실제 판매는 차감하지 않은 당시 재고의 전망입니다.")
-    z=f['comparison'];years=sorted(z['연도'].unique())
-    if not z.empty:
-        z=z.copy();z['라벨']=z['수량'].map(qty);base=alt.Chart(z).encode(x=alt.X('월:O',sort=list(range(1,13)),title='월',axis=alt.Axis(labelAngle=0)),xOffset='연도:N',y=alt.Y('수량:Q',title='판매수량(개)',axis=alt.Axis(format=',.0f'),scale=alt.Scale(domain=chart_domain(z['수량'],True))),color=alt.Color('연도:N',scale=alt.Scale(domain=years,range=[PALE,BLUE][:len(years)]),legend=alt.Legend(orient='top')),tooltip=['연도','월',alt.Tooltip('수량:Q',format=',.0f')]);display_chart((base.mark_bar(cornerRadiusEnd=3)+base.mark_text(dy=-8,fontSize=12,fontWeight='bold').encode(text='라벨:N',color=alt.value(INK))).properties(height=300,title='작년과 올해 월별 판매량 · 재고 기준일까지'))
-    curve=f['curve'].copy();curve['순서']=range(len(curve));curve['표시']=curve['예상잔량'].map(qty);order=curve['월'].tolist()
-    base=alt.Chart(curve).encode(x=alt.X('월:O',sort=order,title=None,axis=alt.Axis(labelAngle=-45,labelOverlap=True)),y=alt.Y('예상잔량:Q',title='예상 남은 재고(개)',axis=alt.Axis(format=',.0f'),scale=alt.Scale(domain=chart_domain(curve['예상잔량'],True))),tooltip=['월',alt.Tooltip('예상잔량:Q',format=',.0f'),alt.Tooltip('예상소진:Q',format=',.0f')]);area=base.mark_area(color=TEAL,opacity=.13);line=base.mark_line(color='#258B80',strokeWidth=3);points=base.transform_filter('(datum.순서 % 3 == 0)').mark_point(filled=True,color='#258B80',size=48);labels=base.transform_filter('(datum.순서 % 3 == 0)').mark_text(dy=-11,fontSize=12,fontWeight='bold',color=INK).encode(text='표시:N');display_chart((area+line+points+labels).properties(height=350,title='추가 매입하지 않을 경우 예상 재고 감소'))
+    fast=f['fast100'] or f'{f["horizon"]}개월 내 미소진'
+    st.markdown(f'<div style="background:white;border-left:5px solid #258B80;padding:18px 23px;border-radius:7px"><div style="color:#64748B;font-size:13px;font-weight:700">{html.escape(day)} 기준 · 전체 대분류 판매수요를 반영한 소진 전망</div><div style="font-size:clamp(21px,2.5vw,32px);font-weight:800;color:#24354B;margin:8px 0">{html.escape(all_text)}</div><div style="font-size:16px;color:#258B80;font-weight:700">90% 소진 예상: {html.escape(ninety)}　|　{f["horizon"]}개월 후 잔량: {html.escape(qty(f["remaining"]))}</div><div style="margin-top:12px;color:#52677E;font-size:14px">해당 분류 수요가 전부 선택 상품에 집중될 경우: {html.escape(fast)}</div></div>',unsafe_allow_html=True)
+    st.caption(f"{f['basis']} · 본사 직접판매·내부 반출·설정 제외 창고 제외. 매장 범위는 본사 외 정상 판매 창고를 이용한 추정입니다. 양수 재고 {qty(f['positive'])} · 음수재고 {qty(f['negative'])} 제외 · 수요 미확정 {qty(f['unknown'])} · 관측수요 없음 {qty(f['no_demand'])}.")
+    st.markdown('**같은 분류의 상품은 작년과 올해 얼마나 팔렸나요?**')
+    cats=f['categories'].sort_values('선택재고',ascending=False)
+    if not cats.empty:
+        labels=['전체 관련 대분류']+cats['대분류'].tolist()
+        selected=st.selectbox('판매수요 그래프 보기',labels,key='forecast_category_v16')
+        z=f['comparison'] if selected==labels[0] else f['category_comparison'].loc[f['category_comparison']['대분류'].eq(selected)]
+        z=z.copy();years=sorted(z['연도'].unique())
+        if z['수량'].notna().any():
+            z['라벨']=z['수량'].map(qty);base=alt.Chart(z).encode(x=alt.X('월:O',sort=list(range(1,13)),title='월',scale=alt.Scale(domain=list(range(1,13))),axis=alt.Axis(labelAngle=0)),xOffset='연도:N',y=alt.Y('수량:Q',title='판매수량(개)',axis=alt.Axis(format=',.0f'),scale=alt.Scale(domain=chart_domain(z['수량'],True))),color=alt.Color('연도:N',scale=alt.Scale(domain=years,range=[PALE,BLUE][:len(years)]),legend=alt.Legend(orient='top')),tooltip=['연도','월',alt.Tooltip('수량:Q',format=',.0f')]);display_chart((base.mark_bar(cornerRadiusEnd=3)+base.mark_text(dy=-8,fontSize=12,fontWeight='bold').encode(text='라벨:N',color=alt.value(INK))).properties(height=330,title='전 거래처 동종 상품의 매장 판매량 · 재고 기준일까지'))
+        st.caption('거래처가 달라져도 같은 대분류이면 포함합니다. 재고가 남은 분류만 표시하며 미등록·수량 미확정 월은 공란입니다.')
+        st.markdown('**분류별 소진 전망**')
+        for _,row in cats.iterrows():
+            name=html.escape(str(row['대분류']));end=html.escape(str(row['전량소진'] if pd.notna(row['전량소진']) else '36개월 내 미소진'));fast_end=html.escape(str(row['수요집중소진'] if pd.notna(row['수요집중소진']) else '36개월 내 미소진'))
+            st.markdown(f'<div style="background:white;border:1px solid #E1E7EF;border-radius:7px;padding:12px 16px;margin:5px 0"><b>{name}</b>　선택 재고 <b>{qty(row["선택재고"])}</b> / 전체 {qty(row["전체재고"])}　·　비중 {pct(row["재고비중"])}<br><span style="color:#52677E;font-size:13px">연간 분류 판매수요 {qty(row["연간수요"])}　|　재고비중 기준 {end}　|　수요 집중 시 {fast_end}</span></div>',unsafe_allow_html=True)
+    st.markdown('**향후 예상 잔존재고**')
+    curve=f['curve'].copy();curve['순서']=range(len(curve));order=curve['월'].tolist()
+    z=curve.melt(id_vars=['월','순서'],value_vars=['예상잔량','수요집중잔량'],var_name='시나리오',value_name='잔량');z['시나리오']=z['시나리오'].map({'예상잔량':'재고비중 기준','수요집중잔량':'수요 집중 시'});z['표시']=z['잔량'].map(qty)
+    base=alt.Chart(z).encode(x=alt.X('월:O',sort=order,title=None,axis=alt.Axis(labelAngle=-45,labelOverlap=True)),y=alt.Y('잔량:Q',title='예상 남은 재고(개)',axis=alt.Axis(format=',.0f'),scale=alt.Scale(domain=chart_domain(z['잔량'],True))),color=alt.Color('시나리오:N',scale=alt.Scale(domain=['재고비중 기준','수요 집중 시'],range=['#258B80','#89ABD6']),legend=alt.Legend(orient='top')),tooltip=['월','시나리오',alt.Tooltip('잔량:Q',format=',.0f')]);line=base.mark_line(strokeWidth=3);points=base.transform_filter('(datum.순서 % 3 == 0)').mark_point(filled=True,size=48);labels=base.transform_filter('(datum.순서 % 3 == 0) && datum.시나리오 == "재고비중 기준"').mark_text(dy=-11,fontSize=12,fontWeight='bold').encode(text='표시:N',color=alt.value(INK));display_chart((line+points+labels).properties(height=370,title='대분류 수요 기반 재고 감소 시나리오'))
+    st.caption('기준 전망: 대분류별 전체 양수재고 중 선택 상품의 비중만큼 매월 수요를 배정(기준일 비중 고정). 수요 집중 시: 분류 수요 전량을 선택 상품에 배정한 빠른 소진 시나리오. 신규 입고 없음, 본사에서 매장으로 공급 가능, 같은 분류 상품 간 대체 가능을 가정합니다. 사이즈·색상·브랜드별 선호 차이와 기준일 이후 실제 판매는 반영하지 않습니다.')

@@ -39,3 +39,30 @@ def test_missing_month_and_midmonth_no_fake_zero():
     r=seasonal_projection(s,stock,m,set(),pd.Timestamp('2026-03-15'),{'A'})
     assert r['unknown']==100 and r['remaining']==100 and r['months100'] is None
     assert r['curve']['월'].is_unique and r['curve'].iloc[1]['월']=='2026-04'
+
+
+def test_category_projection_uses_other_supplier_sales_and_competition():
+    from core.flow_insights import category_projection
+    stock=pd.DataFrame({'품목코드':['A'],'재고수량':[100]})
+    all_stock=pd.DataFrame({'품목코드':['A','B'],'재고수량':[100,100]})
+    master=pd.DataFrame({'품목코드':['A','B','C'],'대분류':['스킨슈즈','스킨슈즈','수영복']})
+    sales=pd.DataFrame({'연결품목코드':['B','B','B','C'],'수량':[100,100,999,999],'거래일':pd.to_datetime(['2025-07-10','2026-07-10','2026-07-10','2026-07-10']),'내부거래':[False]*4,'창고명':['매장','매장','본사','매장']})
+    manifest=pd.DataFrame({'자료':['판매현황'],'상태':['읽음'],'조회시작':['2025-01-01'],'조회종료':['2026-08-31']})
+    result=category_projection(sales,stock,all_stock,master,manifest,set(),pd.Timestamp('2026-08-31'),{'hq_warehouse':'본사'})
+    assert result['categories'].iloc[0]['연간수요']==100
+    assert result['categories'].iloc[0]['재고비중']==.5
+    assert result['months100']=='2028-07' and result['fast100']=='2027-07'
+    assert result['comparison']['수량'].sum()==200
+
+
+def test_category_projection_unknown_not_zero_or_cross_category():
+    from core.flow_insights import category_projection
+    stock=pd.DataFrame({'품목코드':['A','B'],'재고수량':[100,50]})
+    master=pd.DataFrame({'품목코드':['A','B','C'],'대분류':['스킨슈즈','수영복','스킨슈즈']})
+    sales=pd.DataFrame({'연결품목코드':['C'],'수량':[1000],'거래일':pd.to_datetime(['2025-07-01']),'내부거래':[False],'창고명':['매장']})
+    manifest=pd.DataFrame({'자료':['판매현황'],'상태':['읽음'],'조회시작':['2025-01-01'],'조회종료':['2026-08-31']})
+    r=category_projection(sales,stock,stock,master,manifest,set(),pd.Timestamp('2026-08-31'),{})
+    assert r['remaining']==50 and r['fast_remaining']==50 and r['no_demand']==50
+    assert r['months100'] is None
+    r=category_projection(sales,stock,stock,master,manifest,set(),pd.Timestamp('2025-03-31'),{})
+    assert r['unknown']==150 and r['remaining']==150
