@@ -2,7 +2,7 @@
 import numpy as np
 import pandas as pd
 from .analytics import coverage
-from .loader import namekey, partnerkey
+from .loader import clean, namekey, partnerkey
 from .flow_insights import display_name
 
 GROUPS = ['남성 성인','여성 성인','남아','여아','미분류']
@@ -65,6 +65,34 @@ def product_data(x):
     g=aggregate(z,['구분','모델','상품']);return g
 
 
+def refine_ambiguous_swimwear(frame, master):
+    """Report-only classification: exact barcode/name candidate consensus.
+
+    Never assign a SKU, color or size. Only fill a model when every matching
+    candidate has the same nonblank model; a conflicting class stays unknown.
+    """
+    required={'바코드','품목명','연결품목코드','연결상태','구분','모델번호'}
+    if not required <= set(frame) or not {'바코드','품목명','대분류','소분류','모델번호'} <= set(master):
+        return frame
+    mask=frame['구분'].eq('미분류') & frame['연결품목코드'].map(clean).eq('') & frame['연결상태'].eq('중복 바코드')
+    if not mask.any():return frame
+    m=master[['바코드','품목명','대분류','소분류','모델번호']].copy()
+    m['bc']=m['바코드'].map(clean);m['nm']=m['품목명'].map(namekey)
+    m=m.loc[m['bc'].ne('') & m['nm'].ne('') & m['bc'].duplicated(False)].copy()
+    m['major']=m['대분류'].map(namekey);m['group']=m['소분류'].map(namekey).map(SUB).fillna('');m['model']=m['모델번호'].map(clean)
+    rules={}
+    for key,g in m.groupby(['bc','nm']):
+        groups=set(g['group']);models=set(g['model'])
+        if set(g['major'])=={'수영복'} and len(groups)==1 and '' not in groups:
+            rules[key]=(next(iter(groups)),next(iter(models)) if len(models)==1 and '' not in models else '')
+    for idx,bc,nm in zip(frame.index[mask],frame.loc[mask,'바코드'].map(clean),frame.loc[mask,'품목명'].map(namekey)):
+        rule=rules.get((bc,nm))
+        if rule is None:continue
+        frame.at[idx,'구분']=rule[0]
+        if rule[1] and not clean(frame.at[idx,'모델번호']):frame.at[idx,'모델번호']=rule[1]
+    return frame
+
+
 def build_swimwear(d,cfg,a,b,stores=None):
     a,b=pd.Timestamp(a).normalize(),pd.Timestamp(b).normalize()
     if a>b:raise ValueError('조회기간 역전')
@@ -83,6 +111,7 @@ def build_swimwear(d,cfg,a,b,stores=None):
         excluded_rows=int((dates&~scope['매장'].isin(stores)&scope['대분류'].eq('수영복')).sum())
         frame=scope.loc[scope['대분류'].map(namekey).eq('수영복')&scope['매장'].isin(stores)].copy()
         frame['구분']=frame['소분류'].map(namekey).map(SUB).fillna('미분류')
+        frame=refine_ambiguous_swimwear(frame,d['master'])
         m=d['master'].drop_duplicates('품목코드',keep=False).set_index('품목코드')
         # Use canonical model names from master, not the first sold size.
         master=m.loc[m['대분류'].map(namekey).eq('수영복')].copy()

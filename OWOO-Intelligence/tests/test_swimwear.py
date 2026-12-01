@@ -57,3 +57,29 @@ def test_alias_excluded_consistently_and_no_rows():
     d,c=fixture();c['excluded_warehouses']=['영종도수피'];assert store_options(d,c)==['인스파이어 스플래시베이']
     r=build_swimwear(d,c,'2026-01-20','2026-01-31');assert r['total']['수량']==0 and r['categories']['수량'].eq(0).all()
     d['sales']=d['sales'].iloc[:0];r=build_swimwear(d,c,'2026-02-01','2026-02-28');assert pd.isna(r['total']['수량'])
+
+
+def test_ambiguous_barcode_name_consensus_is_report_only():
+    d,c=fixture()
+    m=d['master'];m['바코드']='other';m.loc[m['품목코드'].isin(['a','b','d']),'바코드']='123'
+    m.loc[m['품목코드'].isin(['a','b']),'품목명']='남성 수영복'
+    m.loc[m['품목코드'].eq('d'),'품목명']='남아 수영복'
+    s=d['sales'];s['바코드']='';s['품목명']='';s['연결상태']=''
+    row=s.loc[s['연결품목코드'].eq('f')].index[0]
+    s.loc[row,['바코드','품목명','연결상태','연결품목코드','모델번호']]=['123','남성 수영복','중복 바코드','','']
+    before=s.copy(deep=True)
+    r=build_swimwear(d,c,'2026-01-01','2026-01-31')
+    assert r['total']['수량']==23
+    assert r['categories'].set_index('구분')['수량'].to_dict()==dict(zip(GROUPS,[16,4,2,1,0]))
+    assert r['products'].query('모델=="A"').iloc[0]['수량']==16
+    pd.testing.assert_frame_equal(s,before)
+    # Identical name but conflicting categories: cannot resolve.
+    m.loc[m['품목코드'].eq('d'),'품목명']='남성 수영복'
+    r=build_swimwear(d,c,'2026-01-01','2026-01-31')
+    assert r['categories'].query('구분=="미분류"').iloc[0]['수량']==2
+    # Same class but different models: category can resolve; ranking cannot.
+    m.loc[m['품목코드'].eq('d'),['품목명','소분류']]=['남성 수영복','남 성인']
+    r=build_swimwear(d,c,'2026-01-01','2026-01-31')
+    assert r['categories'].query('구분=="미분류"').iloc[0]['수량']==0
+    assert r['unranked']==1
+    assert r['products'].query('모델=="A"').iloc[0]['수량']==14
