@@ -7,6 +7,7 @@ import streamlit as st
 from core.loader import ROOT,FOLDERS,signature,settings,namekey
 from core.engine import prepare,purchase_prices,reconcile
 from core.analytics import coverage,monthly,supplier_codes,stock_check
+from core.inventory_analytics import inventory_health,sellthrough
 
 st.set_page_config(page_title='OWOO Intelligence',page_icon='📊',layout='wide')
 BLUE='#2864a3'; PALE='#a9c3df'; NAVY='#173653'
@@ -20,13 +21,13 @@ st.markdown('''<style>
 [data-testid="stDataFrame"], [data-testid="stVegaLiteChart"]{background:#fff;border-radius:2px}
 h1,h2,h3{color:#173653} .stCaption{color:#687b90}
 </style>''',unsafe_allow_html=True)
-st.sidebar.title('OWOO Intelligence');st.sidebar.caption('THEME TEAM  /  V0.2')
+st.sidebar.title('OWOO Intelligence');st.sidebar.caption('THEME TEAM  /  V0.3')
 root=Path(os.environ.get('OWOO_DATA_DIR',str(ROOT/'data'))).expanduser().resolve();config=settings();sig=signature(root)
 @st.cache_data(show_spinner=False,max_entries=1)
 def cached(path,files,config_json):
     return prepare(path,json.loads(config_json))
 if st.sidebar.button('데이터 다시 읽기',use_container_width=True):cached.clear();st.rerun()
-menu=st.sidebar.radio('분석 메뉴',['종합현황','거래처별 분석','상품별 분석','매장별 분석','재고수불 검증','데이터 품질','설정 및 개발계획'])
+menu=st.sidebar.radio('분석 메뉴',['종합현황','거래처별 분석','상품별 분석','매장별 분석','재고 건전성','매입 후 판매율','창고이동 분석','재고수불 검증','데이터 품질','설정 및 개발계획'])
 st.sidebar.caption('원본 읽기 전용 · 내부 조달/반출 분리')
 st.title(menu)
 if not sig:st.warning('data 폴더에 원본 파일을 넣어주세요.');st.code('\n'.join(f'data/{x}/' for x in FOLDERS.values()));st.stop()
@@ -176,6 +177,73 @@ if menu in ['종합현황','거래처별 분석','상품별 분석','매장별 �
                 vv=v[v['시설명'].eq(facility)].copy();du=vv.duplicated('월',False);vv=vv[~du];vv=vv[vv['월'].between(pd.Timestamp(a).to_period('M').start_time,pd.Timestamp(b).to_period('M').start_time)];vv['월']=vv['월'].dt.strftime('%Y-%m');z=monthly(ss[ss['창고명'].isin(wh)],manifest,'판매현황',a,b,blocked='sales' in d['blocked']);z=z.merge(vv[['월','입장객수']],on='월',how='left');full=z['월'].map(lambda t:pd.Period(t).start_time>=pd.Timestamp(a) and pd.Period(t).end_time.normalize()<=pd.Timestamp(b));z['1인당 매출']=z['금액'].div(z['입장객수'].where(z['입장객수'].gt(0)&full));st.caption('월 전체 조회·양수 입장객·매장 직접 매핑 기준. 중복 월 및 부분 월의 1인당 매출은 미산출.');show(z,'visitor_sales')
             else:st.info('입장객과 창고 명칭의 실제 대응을 확인한 후 선택해 주세요. 임의 매핑하지 않습니다.')
         else:st.info('입장객 또는 판매자료가 없습니다.')
+elif menu=='재고 건전성':
+    if stock.empty:st.info('재고 자료 없음');st.stop()
+    day=st.selectbox('재고 기준일',sorted(stock['기준일'].unique(),reverse=True),format_func=lambda v:str(pd.Timestamp(v).date()))
+    snapshot_note(day);window=st.selectbox('장기 미판매 검토 기준 (일)',[30,60,90,180,365],index=3)
+    with st.spinner('창고별 판매 이력과 재고 대조 중…'):h=inventory_health(d,day,window)
+    if h.empty:st.info('양수 재고가 없습니다.');st.stop()
+    l,r=st.columns(2);wh=l.multiselect('창고 (미선택 전체)',sorted(h['창고명'].unique()));cats=r.multiselect('대분류 (미선택 전체)',sorted(h['대분류'].dropna().unique()) if '대분류' in h else [])
+    if wh:h=h[h['창고명'].isin(wh)]
+    if cats:h=h[h['대분류'].isin(cats)]
+    term=st.text_input('품목코드 / 모델 / 품목명 검색');
+    if term:
+        mask=pd.Series(False,index=h.index)
+        for col in ['품목코드','품목명','모델번호']:
+            if col in h:mask|=h[col].astype(str).str.contains(term,case=False,regex=False,na=False)
+        h=h[mask]
+    stale=h[h['관리구분'].eq('장기 미판매 검토')];unknown=h[h['관리구분'].eq('판단 유보')]
+    c=st.columns(4);c[0].metric('양수 보유재고',n(amount(h,'재고수량'))+'개');c[1].metric('장기 미판매 검토',n(amount(stale,'재고수량'))+'개');c[2].metric('장기 미판매 참고원가',money(amount(stale,'참고재고원가')));c[3].metric('판단 유보 재고',n(amount(unknown,'재고수량'))+'개')
+    st.info('최종 정상 판매일 기준 미판매 기간입니다. 개별 재고의 실제 보유기간이 아닙니다. 연속 조회 내 판매가 없으면 확인 가능한 최소 기간만 표시합니다. 계절 휴장·미연결 판매 영향이 있으므로 악성재고 확정 금지.')
+    st.caption('참고원가: 기준일 이전 양수 조달 중 단가 비교상 특이사항 없는 거래의 가중평균. 기초재고 원가 미반영, 원가 미확인 재고는 금액 집계 제외. 양수 재고만 표시, 음수는 데이터 품질에서 확인.')
+    if not h.empty:st.caption(f"원가 산정 가능 재고 비중: {h.loc[h['참고조달단가'].notna(),'재고수량'].sum()/max(1,h['재고수량'].sum()):.1%}")
+    l,r=st.columns(2)
+    with l:st.subheader('창고별 양수재고');bar(group(h,['창고명'],'재고수량'),'창고명','재고수량')
+    with r:st.subheader('장기 미판매 재고 집중 창고');bar(group(stale,['창고명'],'재고수량'),'창고명','재고수량')
+    mode=st.radio('상세 조회',['장기 미판매 검토','전체 양수재고','판단 유보'],horizontal=True);z=stale if mode=='장기 미판매 검토' else unknown if mode=='판단 유보' else h
+    show(z.sort_values(['참고재고원가','재고수량'],ascending=False),'inventory_health')
+elif menu=='매입 후 판매율':
+    days=sorted(d['stock_totals']['기준일'].unique()) if not d['stock_totals'].empty else []
+    if len(days)<2:st.info('재고 스냅샷 두 시점 이상 필요');st.stop()
+    c=st.columns(2);b=c[0].selectbox('기말 재고 기준일',days[1:][::-1],format_func=lambda v:str(pd.Timestamp(v).date()));starts=[x for x in days if x<b];a=c[1].selectbox('기초 재고 기준일',starts[::-1],format_func=lambda v:str(pd.Timestamp(v).date()))
+    st.caption('기초 기준일 당일 제외 · 기말 당일 포함 · 모든 원본 창고를 동일 범위라고 가정 · 내부 조달 포함, 정상 판매와 내부 반출 구분')
+    with st.spinner('기초·기말과 거래내역 대조 중…'):z,complete,unresolved=sellthrough(d,a,b)
+    if z.empty:st.info('분석 대상 없음');st.stop()
+    st.warning('조건부 범위이며 실제 매입 로트의 판매율이 아닙니다. 부서 범위와 이관 중복 미확정, 미연결 거래 영향 가능. 신규 발주 확정에 사용하지 마세요.')
+    if not complete:st.error('조회기간이 불완전하여 추정 판매율 계산을 중단했습니다. 관측된 수량만 표시합니다.')
+    st.caption(f'선택 기간 전체 미연결 거래 {unresolved:,}행 · 품목별 수불차이 및 음수·반품·누락 검토 후 추정 가능 품목만 표시')
+    partner=st.selectbox('관측 단일 조달처',['전체']+sorted(z.loc[z['조달처수'].eq(1),'관측조달처'].unique()));cat=st.selectbox('대분류',['전체']+sorted(z['대분류'].dropna().unique()) if '대분류' in z else ['전체']);z=subfilter(z,'대분류',cat)
+    if partner=='전체':
+        st.subheader('조달처별 조건부 판매율 비교')
+        g=z[z['조달'].gt(0)&z['조달처수'].eq(1)].copy()
+        if not g.empty:
+            g['평가조달량']=g['조달'].where(g['평가상태'].eq('조건부 추정 가능'),0)
+            g['평가품목']=g['평가상태'].eq('조건부 추정 가능').astype(int)
+            summary=g.groupby('관측조달처',as_index=False).agg(전체조달량=('조달','sum'),평가조달량=('평가조달량','sum'),평가품목=('평가품목','sum'),최소판매량=('추정최소판매량','sum'),최대판매량=('추정최대판매량','sum'))
+            den=summary['평가조달량'].where(summary['평가조달량'].gt(0));summary['최소판매율(%)']=100*summary['최소판매량']/den;summary['최대판매율(%)']=100*summary['최대판매량']/den;summary['평가대상비중(%)']=100*summary['평가조달량']/summary['전체조달량'];summary.loc[den.isna(),['최소판매량','최대판매량']]=np.nan
+            show(summary.sort_values('전체조달량',ascending=False),'supplier_sellthrough')
+            st.caption('복수 공급처·미확정 제외. 평가 대상 조달량 비중이 낮으면 거래처 전체 성과로 해석하지 마세요.')
+    if partner!='전체':z=z[z['조달처수'].eq(1)&z['관측조달처'].eq(partner)]
+    z=z[z['조달'].gt(0)];ok=z[z['평가상태'].eq('조건부 추정 가능')]
+    den=ok['조달'].sum();total=z['조달'].sum();c=st.columns(4);c[0].metric('관측 순조달량',n(total)+'개');c[1].metric('추정 대상 조달량',n(den)+'개');c[2].metric('추정 판매율 범위',f"{ok['추정최소판매량'].sum()/den:.1%} ~ {ok['추정최대판매량'].sum()/den:.1%}" if den>0 else '—');c[3].metric('평가 대상 조달량 비중',f'{den/total:.1%}' if total>0 else '—')
+    st.caption('최소 판매량=max(0, 정상판매−기초), 최대 판매량=min(정상판매, 당기조달). 추가 미기록 입고·로트 추적 없이 계산하는 조건부 범위. 공급처별 선택은 전체 확보 기간 단일 관측 조달처 상품만 포함하며 해당 공급처 실제 판매 귀속은 아님.')
+    if not z.empty:st.subheader('평가 제외 사유 및 대상 규모');bar(group(z,['평가상태'],'조달'),'평가상태','조달')
+    if not ok.empty:
+        st.subheader('추정 판매율 범위 · 조달량 상위 20개');plot=ok.nlargest(20,'조달');st.altair_chart(alt.Chart(plot).mark_rule(strokeWidth=5,color=BLUE).encode(y=alt.Y('품목코드:N',sort=alt.SortField(field='조달',order='descending'),title=None),x=alt.X('추정최소판매율(%):Q',scale=alt.Scale(domain=[0,100]),title='추정 정상 판매율 (%)'),x2='추정최대판매율(%):Q',tooltip=['품목코드','조달','정상판매','추정최소판매율(%)','추정최대판매율(%)']).properties(height=420),use_container_width=True)
+    mode=st.radio('상세 조회',['전체 조달품목','조건부 추정 가능','판단 유보'],horizontal=True);detail=z if mode=='전체 조달품목' else ok if mode=='조건부 추정 가능' else z[z['평가상태'].ne('조건부 추정 가능')];show(detail.sort_values('조달',ascending=False),'sellthrough')
+elif menu=='창고이동 분석':
+    a,b=choose_period();t=tx(d['transfer'],a,b);st.caption('창고이동은 매입·외부 매출이 아닙니다. 전표상 이동량 기준 · 음수 이동 포함 · 취소 및 중복 확인 필요')
+    if t.empty:st.info('이동 자료 없음');st.stop()
+    if not coverage(manifest,'창고이동',a,b) or 'transfer' in d['blocked']:st.warning('이동 조회기간 불완전: 관측 자료만 표시')
+    l,r=st.columns(2);fr=l.multiselect('출고 창고',sorted(t['출고창고명'].unique()));to=r.multiselect('입고 창고',sorted(t['입고창고명'].unique()))
+    if fr:t=t[t['출고창고명'].isin(fr)]
+    if to:t=t[t['입고창고명'].isin(to)]
+    cat=st.selectbox('대분류',['전체']+sorted(set(t['대분류'])-{'','전체'}));t=subfilter(t,'대분류',cat)
+    c=st.columns(3);c[0].metric('순 이동수량',n(amount(t,'수량')));c[1].metric('이동 기록',f'{len(t):,}행');c[2].metric('연결 품목',f"{t.loc[t['연결품목코드'].ne(''),'연결품목코드'].nunique():,}개")
+    l,r=st.columns(2)
+    with l:st.subheader('출고 창고');bar(group(t,['출고창고명'],'수량'),'출고창고명','수량')
+    with r:st.subheader('입고 창고');bar(group(t,['입고창고명'],'수량'),'입고창고명','수량')
+    st.subheader('창고 간 이동 경로');show(group(t,['출고창고명','입고창고명'],'수량'),'transfer_routes');st.subheader('품목별 이동내역');show(group(t,['연결품목코드','출고창고명','입고창고명'],'수량'),'transfer_products')
 elif menu=='재고수불 검증':
     st.warning('잠정 계산입니다. 기초 기준일 당일 제외·기말 당일 포함 가정, HQ 매입 가정, 폐기 창고 미확인, 이관과 이동의 중복 가능성 및 미연결 거래가 존재합니다. 발주 확정에 사용하지 마세요.')
     exclude=st.multiselect('잠정 계산에서 제외할 창고',d['warehouses'],default=[x for x in config['excluded_warehouses'] if x in d['warehouses']]);cfg={**config,'excluded_warehouses':exclude}
@@ -203,5 +271,5 @@ elif menu=='데이터 품질':
 else:
     st.subheader('현재 설정 (읽기 전용)');st.json(config);st.caption('config/settings.json을 수정하면 다음 실행 시 반영됩니다.')
     st.subheader('인식 창고');st.dataframe(pd.DataFrame({'창고명':d['warehouses']}),hide_index=True)
-    st.subheader('개발 계획');st.write('V0.2 거래처·상품·매장 분석 확대 → V0.3 판매속도·재고 → V0.4 발주·재배치 → V0.5 LSTM/사업계획 → V1.0 권한 및 배포')
-    st.warning('V0.2에는 실시간 발주, 실제 로트 추적, 원가 확정, AI 예측 및 접근 권한 인증이 아직 없습니다. 비공개 앱에서 검증 후 사용하세요.')
+    st.subheader('개발 계획');st.write('V0.3 재고 건전성·조건부 매입분 판매율·창고이동 → V0.4 발주·재배치 → V0.5 LSTM/사업계획 → V1.0 권한 및 배포')
+    st.warning('V0.3에는 실시간 발주, 실제 로트 추적, 원가 확정, AI 예측 및 접근 권한 인증이 아직 없습니다. 비공개 앱에서 검증 후 사용하세요.')
