@@ -63,8 +63,8 @@ hr { border-color:#E1E7EF; }
   [data-testid="stVegaLiteChart"] { padding:.35rem; }
 }
 </style>''',unsafe_allow_html=True)
-st.sidebar.markdown('''<div class="ow-brand"><div class="ow-brand-mark">OW</div><div><div class="ow-brand-name">OWOO Intelligence</div><div class="ow-brand-sub">THEME TEAM / V1.7</div></div></div>''',unsafe_allow_html=True)
-menu=st.sidebar.radio('분석 메뉴',['거래처 흐름 분석','수영복 판매 분석'],key='nav_inventory_v14')
+st.sidebar.markdown('''<div class="ow-brand"><div class="ow-brand-mark">OW</div><div><div class="ow-brand-name">OWOO Intelligence</div><div class="ow-brand-sub">THEME TEAM / V1.8</div></div></div>''',unsafe_allow_html=True)
+menu=st.sidebar.radio('분석 메뉴',['거래처 흐름 분석','수영복 판매 분석','매장별 종합 실적 분석'],key='nav_inventory_v14')
 section=menu
 root=Path(os.environ.get('OWOO_DATA_DIR',str(ROOT/'data'))).expanduser().resolve()
 st.markdown(f'<div class="ow-kicker">OWOO / {section}</div>',unsafe_allow_html=True)
@@ -107,8 +107,12 @@ def flow_cached(revision,partner,a,b,exclude,_data,_config):
 def swimwear_cached(revision,a,b,stores,_data,_config):
     from core.swimwear import build_swimwear
     return build_swimwear(_data,_config,a,b,stores)
+@st.cache_data(show_spinner=False,max_entries=3)
+def storeperf_cached(revision,a,b,stores,exclude,mapping,strict,_data,_config):
+    from core.store_performance import build_store_performance
+    return build_store_performance(_data,_config,a,b,stores,exclude,dict(mapping),strict)
 if st.sidebar.button('데이터 다시 읽기',use_container_width=True):
-    cached.clear();calc_cached.clear();forecast_cached.clear();flow_cached.clear();swimwear_cached.clear()
+    cached.clear();calc_cached.clear();forecast_cached.clear();flow_cached.clear();swimwear_cached.clear();storeperf_cached.clear()
     for key in ('planning_result','recon','forecast_params','supplier_fifo_params'):st.session_state.pop(key,None)
     st.rerun()
 st.sidebar.caption('원본 읽기 전용 · 내부 조달/반출 분리')
@@ -216,6 +220,10 @@ if menu=='거래처 흐름 분석':
 elif menu=='수영복 판매 분석':
     from core.swimwear_view import render
     render(d,config,revision,swimwear_cached)
+
+elif menu=='매장별 종합 실적 분석':
+    from core.store_performance_view import render
+    render(d,config,revision,storeperf_cached)
 
 elif menu in ['종합현황','거래처별 분석','상품별 분석','매장별 분석']:
     a,b=choose_period();pp=tx(p,a,b);ss=external(tx(s,a,b));fl,fr=st.columns(2);cat=fl.selectbox('대분류',['전체']+sorted(set(m.get('대분류',[]))-{'' ,'전체'}));subopts=sorted(set(subfilter(m,'대분류',cat).get('소분류',[]))-{'' ,'전체'});sub=fr.selectbox('소분류',['전체']+subopts)
