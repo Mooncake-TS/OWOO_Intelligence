@@ -63,7 +63,7 @@ hr { border-color:#E1E7EF; }
   [data-testid="stVegaLiteChart"] { padding:.35rem; }
 }
 </style>''',unsafe_allow_html=True)
-st.sidebar.markdown('''<div class="ow-brand"><div class="ow-brand-mark">OW</div><div><div class="ow-brand-name">OWOO Intelligence</div><div class="ow-brand-sub">THEME TEAM / V1.4</div></div></div>''',unsafe_allow_html=True)
+st.sidebar.markdown('''<div class="ow-brand"><div class="ow-brand-mark">OW</div><div><div class="ow-brand-name">OWOO Intelligence</div><div class="ow-brand-sub">THEME TEAM / V1.5</div></div></div>''',unsafe_allow_html=True)
 section='거래처 흐름 분석'
 menu=st.sidebar.radio('분석 메뉴',['거래처 흐름 분석'],key='nav_inventory_v14')
 root=Path(os.environ.get('OWOO_DATA_DIR',str(ROOT/'data'))).expanduser().resolve()

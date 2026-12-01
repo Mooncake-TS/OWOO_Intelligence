@@ -3,6 +3,7 @@ import numpy as np
 import pandas as pd
 from .analytics import coverage, monthly, supplier_sets
 from .supplier_inventory import candy_codes, quantity_filter, interval
+from .flow_insights import names_for_models, paired_prices, profit_estimates, seasonal_projection
 
 
 def total(x, field, complete=True):
@@ -32,7 +33,8 @@ def build_flow(d, cfg, partner, a, b, exclude_candy=True):
 
     x = interval(p, a, b)
     x = x.loc[x['거래처통합명'].eq(partner)] if not x.empty else x
-    codes = set(x['연결품목코드']) - {''} if not x.empty else set()
+    history = p.loc[p['거래일'].le(b)&p['거래처통합명'].eq(partner)&p['수량'].gt(0)] if not p.empty else p
+    codes = (set(history['연결품목코드']) | set(x['연결품목코드'])) - {''} if not p.empty else set()
 
     # Include other suppliers observed at any date, including after the selected period:
     sets = supplier_sets(p)
@@ -68,7 +70,7 @@ def build_flow(d, cfg, partner, a, b, exclude_candy=True):
     stock_dates = d['stock']['기준일'].dropna() if not d['stock'].empty else pd.Series(dtype='datetime64[ns]')
     day = stock_dates.max() if len(stock_dates) and 'stock' not in d['blocked'] else pd.NaT
     start_candidates = stock_dates.loc[stock_dates.le(a)] if len(stock_dates) else stock_dates
-    start_day = start_candidates.max() if len(start_candidates) else pd.NaT
+    start_day = start_candidates.max() if len(start_candidates) and 'stock' not in d['blocked'] else pd.NaT
 
     z = d['stock'].iloc[:0].copy()
     opening = d['stock'].iloc[:0].copy()
@@ -155,10 +157,10 @@ def build_flow(d, cfg, partner, a, b, exclude_candy=True):
         sku.loc[~sku.index.isin(open_amt.index) & sku.index.isin(present_open), '기초재고금액'] = 0.0
         sku['복수조달'] = sku.index.isin(shared)
         model = sku.groupby('모델')[['기초수량', '기초재고금액', '매입수량', '매입금액', '판매수량', '판매금액', '재고수량', '참고재고금액']].sum(min_count=1)
-        model['상품명'] = sku.groupby('모델')['상품명'].first()
+        model['상품명'] = names_for_models(sku, master)
         model['복수조달'] = sku.groupby('모델')['복수조달'].any()
         model = model.reset_index()
-        model['품목'] = model['모델'] + ' · ' + model['상품명']
+        model['품목'] = model['상품명']
     else:
         model = pd.DataFrame(columns=['모델', '품목', '기초수량', '기초재고금액', '매입수량', '매입금액', '판매수량', '판매금액', '재고수량', '참고재고금액', '복수조달'])
 
@@ -183,16 +185,14 @@ def build_flow(d, cfg, partner, a, b, exclude_candy=True):
     avg_sales = np.nan
     if pd.notna(totals['판매수량']) and totals['판매수량'] and pd.notna(totals['판매금액']):
         avg_sales = totals['판매금액'] / totals['판매수량']
-    est_cogs = totals['판매수량'] * avg_purchase if pd.notna(avg_purchase) and pd.notna(totals['판매수량']) else np.nan
-    realized_profit = totals['판매금액'] - est_cogs if pd.notna(est_cogs) and pd.notna(totals['판매금액']) else np.nan
-    stock_sales_est = totals['재고수량'] * avg_sales if pd.notna(avg_sales) and pd.notna(totals['재고수량']) else np.nan
-    stock_profit_est = stock_sales_est - totals['참고재고금액'] if pd.notna(stock_sales_est) and pd.notna(totals['참고재고금액']) else np.nan
-    realized_margin = realized_profit / totals['판매금액'] if pd.notna(realized_profit) and pd.notna(totals['판매금액']) and totals['판매금액'] else np.nan
-
+    # Compare profit on matched SKU quantities rather than one blended price.
+    historical_sales=s.loc[s['거래일'].le(day)&~s['내부거래']&s['연결품목코드'].isin(codes)] if pd.notna(day) and not s.empty else s.iloc[:0]
+    profit=profit_estimates(y,z,reference_prices(b),paired_prices(historical_sales),complete['sales'])
+    forecast=seasonal_projection(s,z,d['manifest'],d['blocked'],day,codes)
     return dict(
         totals=totals,
         averages={'평균매입단가': avg_purchase, '평균판매단가': avg_sales},
-        profit={'추정판매원가': est_cogs, '추정실현이익': realized_profit, '실현이익률': realized_margin, '재고예상매출': stock_sales_est, '재고예상이익': stock_profit_est},
+        profit=profit, forecast=forecast, opening_missing=len(codes-present_open),
         monthly=pd.concat(mon, ignore_index=True),
         stores=stores,
         warehouses=warehouses,

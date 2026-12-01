@@ -29,45 +29,11 @@ def pct(v):
 def display_chart(c):
     st.altair_chart(
         c.configure_view(stroke=None)
-        .configure_axis(labelColor=MUTED, titleColor=MUTED, gridColor='#E9EFF5', domain=False, tickColor='#D9E3F0')
+        .configure_axis(labelColor=INK, titleColor=MUTED, labelFontSize=13, titleFontSize=13, gridColor='#E9EFF5', domain=False, tickColor='#D9E3F0')
         .configure_legend(labelColor=MUTED, titleColor=MUTED)
         .configure_title(color=INK, fontSize=17, anchor='start', fontWeight=700),
         use_container_width=True,
     )
-
-
-def metric_grid(items, cols=4):
-    for i in range(0, len(items), cols):
-        row = st.columns(cols)
-        for col, item in zip(row, items[i:i+cols]):
-            with col:
-                st.metric(item['label'], item['value'], item.get('delta'))
-
-
-def flow_summary_html(r, partner):
-    t = r['totals']
-    start_text = str(pd.Timestamp(r['start_day']).date()) if pd.notna(r['start_day']) else '기초 스냅샷 없음'
-    now_text = str(pd.Timestamp(r['day']).date()) if pd.notna(r['day']) else '재고 스냅샷 없음'
-    parts = [
-        ('기초수량', qty(t['기초수량']), won(t['기초재고금액']), start_text, '#EDF3FF'),
-        ('기간 매입', qty(t['매입수량']), won(t['매입금액']), '선택 기간 누계', '#EAF6FF'),
-        ('기간 판매', qty(t['판매수량']), won(t['판매금액']), '정상 판매 누계', '#F4FAFF'),
-        ('전산재고', qty(t['재고수량']), won(t['참고재고금액']), now_text, '#ECFBF7'),
-    ]
-    cards = []
-    for i, (title, v1, v2, note, bg) in enumerate(parts):
-        cards.append(
-            f"<div style='flex:1;min-width:180px;background:{bg};border:1px solid #E1E7EF;border-radius:12px;padding:16px 18px;'>"
-            f"<div style='font-size:12px;color:{MUTED};font-weight:700;letter-spacing:.03em'>{html.escape(title)}</div>"
-            f"<div style='margin-top:8px;font-size:24px;color:{INK};font-weight:800'>{html.escape(v1)}</div>"
-            f"<div style='margin-top:6px;font-size:14px;color:{INK};font-weight:650'>{html.escape(v2)}</div>"
-            f"<div style='margin-top:8px;font-size:11px;color:{MUTED}'>{html.escape(note)}</div></div>"
-        )
-        if i < len(parts)-1:
-            cards.append(f"<div style='display:flex;align-items:center;justify-content:center;min-width:36px;color:{MUTED};font-size:26px;font-weight:700'>→</div>")
-    header = f"<div style='margin-bottom:10px;font-size:13px;color:{MUTED};font-weight:650'>{html.escape(str(partner))} 관련 상품 흐름 요약</div>"
-    wrapper = "<div style='display:flex;gap:8px;flex-wrap:wrap;align-items:stretch'>" + ''.join(cards) + "</div>"
-    st.markdown(header + wrapper, unsafe_allow_html=True)
 
 
 def monthly_chart(frame, unit='수량'):
@@ -75,39 +41,47 @@ def monthly_chart(frame, unit='수량'):
     if z.empty:
         st.info('표시 가능한 자료가 없습니다.')
         return
-    z['값'] = z['값'].fillna(0)
+    months=z['월'].unique().tolist()
+    missing = z.loc[z['값'].isna(),'월'].unique().tolist()
+    if missing: st.caption('미등록·불완전 월은 공란: '+', '.join(missing))
+    z = z.loc[z['값'].notna()].copy()
+    if z.empty: st.info('표시 가능한 월이 없습니다.'); return
     z['라벨'] = z['값'].map(qty if unit == '수량' else won)
     z['색상'] = z['구분'].map({'매입': PALE, '판매': BLUE})
     title = '월별 매입 · 판매 수량' if unit == '수량' else '월별 매입 · 판매 금액'
     y_title = '수량(개)' if unit == '수량' else '금액(원)'
     base = alt.Chart(z).encode(
-        x=alt.X('월:O', title=None, axis=alt.Axis(labelAngle=-35)),
+        x=alt.X('월:O', title=None, scale=alt.Scale(domain=months), axis=alt.Axis(labelAngle=-35)),
         xOffset=alt.XOffset('구분:N', sort=['매입', '판매']),
-        y=alt.Y('값:Q', title=y_title, axis=alt.Axis(format=',.0f')),
+        y=alt.Y('값:Q', title=y_title, axis=alt.Axis(format=',.0f'), scale=alt.Scale(domain=chart_domain(z['값'], vertical=True))),
         color=alt.Color('구분:N', scale=alt.Scale(domain=['매입', '판매'], range=[PALE, BLUE]), legend=alt.Legend(orient='top')),
         tooltip=['월', '구분', '상태', alt.Tooltip('값:Q', format=',.0f')],
     )
     bar = base.mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
-    text = base.mark_text(dy=-8, color=INK, fontSize=11).encode(text='라벨:N')
-    display_chart((bar + text).properties(height=360, title=title))
+    text = base.mark_text(dy=-9, fontSize=12, fontWeight='bold', angle=315 if unit=='금액' else 0).encode(text='라벨:N', color=alt.value(INK))
+    display_chart((bar + text).properties(height=425, title=title))
 
 
 def horizontal_bar(frame, key, field, title, color, unit='수량', top=12):
     if frame.empty or frame[field].notna().sum() == 0:
         st.info('표시 가능한 자료가 없습니다.')
         return
-    z = frame.sort_values(field, ascending=False).head(top).copy()
+    z = frame.sort_values(field, ascending=False).copy()
+    if top is not None: z=z.head(top)
+    z=z.loc[z[field].notna()].copy()
     z[key] = z[key].fillna('미분류').replace('', '미분류')
     z['라벨'] = z[field].map(qty if unit == '수량' else won)
     order = z[key].tolist()
     base = alt.Chart(z).encode(
-        y=alt.Y(f'{key}:N', sort=order, title=None, axis=alt.Axis(labelLimit=260)),
-        x=alt.X(f'{field}:Q', title='수량(개)' if unit == '수량' else '금액(원)', axis=alt.Axis(format=',.0f')),
+        y=alt.Y(f'{key}:N', sort=order, title=None, axis=alt.Axis(labelLimit=350, labelFontSize=13)),
+        x=alt.X(f'{field}:Q', title='수량(개)' if unit == '수량' else '금액(원)', axis=alt.Axis(format=',.0f'), scale=alt.Scale(domain=chart_domain(z[field]))),
         tooltip=[key, alt.Tooltip(f'{field}:Q', format=',.0f')],
     )
     bar = base.mark_bar(color=color, cornerRadiusEnd=4)
-    text = base.mark_text(align='left', dx=4, color=INK, fontSize=11).encode(text='라벨:N')
-    display_chart((bar + text).properties(height=max(260, len(z) * 34), title=title))
+    pos = base.transform_filter(alt.datum[field]>=0).mark_text(align='left', dx=5, color=INK, fontSize=13, fontWeight='bold').encode(text='라벨:N')
+    neg = base.transform_filter(alt.datum[field]<0).mark_text(align='right', dx=-5, color=INK, fontSize=13, fontWeight='bold').encode(text='라벨:N')
+    display_chart((bar + pos + neg).properties(height=max(170, len(z) * 37), title=title))
+    if top is not None and len(frame)>top: st.caption(f'상위 {top}개 표시 · 총계는 전체 포함')
 
 
 def item_compare_chart(items, unit='수량'):
@@ -127,20 +101,21 @@ def item_compare_chart(items, unit='수량'):
         title = '주요 품목 금액 비교'
         x_title = '금액(원)'
     z = items.copy().head(10)
-    z = z.melt(id_vars=['품목'], value_vars=cols, var_name='구분', value_name='값')
+    z = z.melt(id_vars=['품목','모델'], value_vars=cols, var_name='구분', value_name='값')
     z['구분'] = z['구분'].map(labels)
     z['라벨'] = z['값'].map(formatter)
     order = items.head(10)['품목'].tolist()
     base = alt.Chart(z).encode(
-        y=alt.Y('품목:N', sort=order, title=None, axis=alt.Axis(labelLimit=280)),
+        y=alt.Y('품목:N', sort=order, title=None, axis=alt.Axis(labelLimit=350, labelFontSize=13)),
         yOffset=alt.YOffset('구분:N', sort=['매입', '판매', '재고', '재고원가']),
-        x=alt.X('값:Q', title=x_title, axis=alt.Axis(format=',.0f')),
+        x=alt.X('값:Q', title=x_title, axis=alt.Axis(format=',.0f'),scale=alt.Scale(domain=chart_domain(z['값']))),
         color=alt.Color('구분:N', scale=alt.Scale(domain=['매입', '판매', '재고', '재고원가'], range=[PALE, BLUE, TEAL, TEAL]), legend=alt.Legend(orient='top')),
-        tooltip=['품목', '구분', alt.Tooltip('값:Q', format=',.0f')],
+        tooltip=['품목', '모델', '구분', alt.Tooltip('값:Q', format=',.0f')],
     )
     bar = base.mark_bar(cornerRadiusEnd=3)
-    text = base.mark_text(align='left', dx=4, color=INK, fontSize=11).encode(text='라벨:N')
-    display_chart((bar + text).properties(height=max(320, len(order) * 46), title=title))
+    pos=base.transform_filter(alt.datum['값']>=0).mark_text(align='left',dx=5,fontSize=13,fontWeight='bold').encode(text='라벨:N',color=alt.value(INK))
+    neg=base.transform_filter(alt.datum['값']<0).mark_text(align='right',dx=-5,fontSize=13,fontWeight='bold').encode(text='라벨:N',color=alt.value(INK))
+    display_chart((bar + pos + neg).properties(height=max(260, len(order) * 78), title=title))
 
 
 def render(d, config, revision, cached_flow):
@@ -178,57 +153,101 @@ def render(d, config, revision, cached_flow):
     avg = r['averages']
     profit = r['profit']
 
-    st.caption(f'선택 기간 매입 품목 {r["codes"]:,}종 · 정상 판매는 내부 반출 제외 · 금액은 공급가액(VAT 제외) · 재고는 최신 전산 스냅샷 기준')
+    st.caption(f'조회 종료일까지 거래처에서 매입한 관련 품목 {r["codes"]:,}종 · 정상 판매는 내부 반출 제외 · 금액은 공급가액(VAT 제외) · 재고는 최신 전산 스냅샷 기준')
     if not all(r['complete'].values()) or any(r['missing_values'].values()) or r['unlinked']:
         st.warning('일부 조회기간 또는 거래 수치·상품 연결이 불완전합니다. 확보 실적만 표시되며, 일부 값은 잠정치일 수 있습니다.')
     if r['shared']:
         st.caption('복수 거래처에서 함께 매입한 상품은 판매와 재고가 해당 거래처에만 귀속된 값이 아닙니다. 관련 상품 전체 흐름으로 해석하세요.')
 
-    st.subheader('01. 핵심 요약')
-    metric_grid([
-        {'label': f'기초수량 ({pd.Timestamp(r["start_day"]).date() if pd.notna(r["start_day"]) else "기초 스냅샷 없음"})', 'value': qty(t['기초수량'])},
-        {'label': '매입수량', 'value': qty(t['매입수량'])},
-        {'label': '판매수량', 'value': qty(t['판매수량'])},
-        {'label': f'전산재고 ({pd.Timestamp(r["day"]).date() if pd.notna(r["day"]) else "재고 스냅샷 없음"})', 'value': qty(t['재고수량'])},
-    ], cols=4)
-    metric_grid([
-        {'label': '매입금액', 'value': won(t['매입금액'])},
-        {'label': '판매금액', 'value': won(t['판매금액'])},
-        {'label': '평균 매입단가', 'value': won(avg['평균매입단가'])},
-        {'label': '평균 판매단가', 'value': won(avg['평균판매단가'])},
-    ], cols=4)
-    metric_grid([
-        {'label': '추정 판매원가', 'value': won(profit['추정판매원가'])},
-        {'label': '지금까지 추정 이익', 'value': won(profit['추정실현이익']), 'delta': pct(profit['실현이익률'])},
-        {'label': '현재 재고원가', 'value': won(t['참고재고금액'])},
-        {'label': '재고 예상매출', 'value': won(profit['재고예상매출'])},
-    ], cols=4)
-    metric_grid([
-        {'label': '재고 예상이익', 'value': won(profit['재고예상이익'])},
-    ], cols=1)
-    st.caption('이익 관련 값은 평균 매입단가와 평균 판매단가를 이용한 추정치입니다. 실제 공급처별 원가·로트·할인·폐기·자가사용 반영 결과와는 차이가 있을 수 있습니다.')
-
-    st.subheader('02. 상품 흐름 한눈에 보기')
-    flow_summary_html(r, partner)
-
-    st.subheader('03. 월별 수량 흐름')
+    if not r['codes']:
+        st.info('선택 거래처의 연결 가능한 상품이 없습니다.'); return
+    st.subheader('01. 상품과 돈의 흐름')
+    hero_flow(r,partner,dr)
+    st.subheader('02. 재고는 어디에 남아 있나요?')
+    stock_distribution(r)
+    st.subheader('03. 이 재고를 다 팔려면 얼마나 걸릴까요?')
+    forecast_view(r)
+    st.subheader('04. 월별 매입과 판매')
     monthly_chart(r['monthly'], '수량')
-
-    st.subheader('04. 월별 금액 흐름')
     monthly_chart(r['monthly'], '금액')
-
-    st.subheader('05. 어느 매장에서 많이 팔렸나')
-    horizontal_bar(r['stores'], '창고명', '수량', '매장별 판매수량', BLUE, '수량', top=15)
-    horizontal_bar(r['stores'], '창고명', '공급가액', '매장별 판매금액', BLUE, '금액', top=15)
-
-    st.subheader('06. 현재 재고는 어디에 남아 있나')
-    if pd.notna(r['day']):
-        st.caption(f'최신 전산재고 기준일: {pd.Timestamp(r["day"]).date()}')
-    horizontal_bar(r['warehouses'], '창고명', '재고수량', '창고별 재고수량', TEAL, '수량', top=15)
-    horizontal_bar(r['warehouses'], '창고명', '참고재고금액', '창고별 재고원가', TEAL, '금액', top=15)
-
-    st.subheader('07. 주요 매입 품목은 얼마나 팔렸나')
-    items = r['models'].sort_values('매입금액', ascending=False)
+    st.subheader('05. 어느 매장에서 많이 팔렸나요?')
+    st.markdown(f"**전체 판매 {qty(t['판매수량'])} · {won(t['판매금액'])}**")
+    horizontal_bar(r['stores'], '창고명', '수량', '매장별 판매수량', BLUE, '수량', top=None)
+    horizontal_bar(r['stores'], '창고명', '공급가액', '매장별 판매금액', BLUE, '금액', top=None)
+    st.subheader('06. 주요 상품은 얼마나 팔렸나요?')
+    items = r['models'].sort_values('매입수량', ascending=False)
     item_compare_chart(items, '수량')
+    items = r['models'].sort_values('매입금액', ascending=False)
     item_compare_chart(items, '금액')
-    st.caption('주요 품목은 모델번호 기준으로 묶었습니다. 색상/사이즈는 합산되며, 재고금액은 참고 재고원가 기준입니다.')
+    st.caption('모델별 색상·사이즈 합산. 상품명은 사이즈 표기를 제거하고, 이름이 중복된 모델에는 모델번호를 표시합니다. 매입 상위 10개 · 판매 및 재고는 관련 상품 실적.')
+    with st.expander('본사 출고 이동 및 계산 기준'):
+        horizontal_bar(r['moves'],'입고창고명','수량','본사에서 다른 창고로 이동한 수량','#89ABD6','수량',top=None)
+        st.caption('창고 이동은 판매가 아니며 실제 로트 추적과 구분합니다. 금액은 VAT 제외 공급가액. 재고 원가는 해당 거래처의 기준일까지 관측된 정상 양수 매입 가중단가를 SKU별 적용한 참고값. 예상 매출은 재고 기준일까지 관측된 양수 판매 가중단가를 SKU별 적용. 판매원가는 기간 종료일까지의 참고 매입단가를 SKU별 적용합니다. 매입 및 판매는 반품 차감 집계. 부서별 창고 범위 미확정.')
+
+
+def chart_domain(series, vertical=False):
+    z=series.dropna()
+    if z.empty:return [0,1]
+    hi=max(float(z.max()),0);lo=min(float(z.min()),0);span=max(hi-lo,1.)
+    return [lo-(.15*span if lo<0 else 0),hi+(.24 if not vertical else .30)*span]
+
+
+def hero_flow(r,partner,dr):
+    """Question-led editorial flow, independent observations not a balancing ledger."""
+    t=r['totals'];p=r['profit'];a=r['averages'];e=lambda x:html.escape(str(x))
+    day=str(pd.Timestamp(r['day']).date()) if pd.notna(r['day']) else '미등록'
+    opening=str(pd.Timestamp(r['start_day']).date()) if pd.notna(r['start_day']) else '미등록'
+    partial=' · 일부 품목 미확인' if r['opening_missing'] else ''
+    def block(step,question,big,sub,detail,color):
+        return f'''<div style="flex:1;min-width:205px;padding:21px 16px 18px;border-top:5px solid {color};background:white;box-sizing:border-box">
+        <div style="font-size:12px;letter-spacing:.08em;font-weight:750;color:{color}">{e(step)}</div><div style="font-size:18px;color:#24354B;font-weight:750;margin:8px 0 14px">{e(question)}</div>
+        <div style="font-size:clamp(20px,2.2vw,30px);line-height:1.25;font-weight:800;color:#24354B;letter-spacing:-.045em">{e(big)}</div><div style="font-size:19px;font-weight:700;color:{color};margin:6px 0 12px">{e(sub)}</div><div style="font-size:13px;line-height:1.65;color:#52677E;white-space:pre-line">{e(detail)}</div></div>'''
+    nodes=[block('01 / BUY','얼마나 샀나요?',qty(t['매입수량']),won(t['매입금액']),f'평균 매입단가 {won(a["평균매입단가"])}\n조회기간 매입 실적','#527BAE'),block('02 / SELL','얼마나 팔았나요?',qty(t['판매수량']),won(t['판매금액']),f'평균 판매단가 {won(a["평균판매단가"])}\n추정 매출총이익 {won(p["추정실현이익"])}','#286DC6'),block('03 / STOCK','얼마나 남았나요?',qty(t['재고수량']),won(t['참고재고금액']),f'재고 기준일 {day}\n참고 재고원가 · 실시간 아님','#258B80')]
+    f=r['forecast'];w=r['warehouses'];h=w.loc[w['창고명'].eq(r['hq']),'재고수량'];other=w.loc[~w['창고명'].eq(r['hq']),'재고수량']
+    hq=qty(h.sum(min_count=1));other_qty=qty(other.sum(min_count=1))
+    nodes[2]=block('03 / STOCK','어디에 얼마나 남았나요?',qty(t['재고수량']),won(t['참고재고금액']),f'본사 {hq} / 본사 외 {other_qty}\n기준일 {day} · 참고 재고원가','#258B80')
+    forecast_label=(f['months100'] or '36개월 내 미소진') if not f['curve'].empty else '판단 유보'
+    forecast_sub=(f"90% 소진: {f['months90'] or '36개월 내 미도달'}") if not f['curve'].empty else '재고·판매 자료 확인 필요'
+    forecast_detail=f"재고 기준일 {day}부터\n36개월 후 잔량 {qty(f['remaining'])}" if not f['curve'].empty else '추정 불가'
+    nodes.append(block('04 / FORECAST','다 팔려면 얼마나 걸릴까요?',forecast_label,forecast_sub,forecast_detail,'#8A6B34'))
+    arrow='<div style="display:flex;align-items:center;color:#9AACBF;font-size:30px;font-weight:600;padding:0 7px" aria-hidden="true">→</div>'
+    st.markdown(f'<div style="background:white;border:1px solid #E1E7EF;border-radius:12px;overflow:hidden;padding:16px 18px"><div style="font-size:14px;color:#64748B;margin-bottom:12px"><strong style="color:#24354B">{e(partner)}</strong>　{e(dr[0])} ~ {e(dr[1])}　|　기초 참고재고 <strong>{e(qty(t["기초수량"]))}</strong> ({e(opening+partial)})</div><div style="display:flex;flex-wrap:wrap;gap:0;align-items:stretch">{arrow.join(nodes)}</div></div>',unsafe_allow_html=True)
+    st.caption('화살표는 업무 흐름을 나타냅니다. 기초재고·기타 반출·재고 기준일 차이 때문에 매입－판매가 전산재고와 반드시 같지는 않습니다. 기초는 시작일 이전/당일 스냅샷의 참고값입니다.')
+    st.markdown('**판매로 얻은 이익과 남은 재고의 가치**')
+    entries=[('이익 산정 대상 판매금액',p['이익산정매출'],BLUE),('추정 판매원가',p['추정판매원가'],PALE),('추정 매출총이익',p['추정실현이익'],'#278D80'),('재고 예상매출',p['재고예상매출'],BLUE),('예상매출 대응원가',p['예상매출대응원가'],PALE),('재고 예상 매출총이익',p['재고예상이익'],'#278D80')]
+    z=pd.DataFrame(entries,columns=['항목','금액','색상']);z['라벨']=z['금액'].map(won)
+    if z['금액'].notna().any():
+        base=alt.Chart(z).encode(y=alt.Y('항목:N',sort=z['항목'].tolist(),title=None),x=alt.X('금액:Q',title='금액(원)',axis=alt.Axis(format=',.0f'),scale=alt.Scale(domain=chart_domain(z['금액']))),tooltip=['항목',alt.Tooltip('금액:Q',format=',.0f')]);bars=base.mark_bar(cornerRadiusEnd=4).encode(color=alt.Color('색상:N',scale=None,legend=None));pos=base.transform_filter(alt.datum['금액']>=0).mark_text(align='left',dx=5,fontSize=14,fontWeight='bold',color=INK).encode(text='라벨:N');neg=base.transform_filter(alt.datum['금액']<0).mark_text(align='right',dx=-5,fontSize=14,fontWeight='bold',color=INK).encode(text='라벨:N');display_chart((bars+pos+neg).properties(height=265))
+    st.caption(f"판매 이익 계산 가능 수량 {qty(p['판매원가적용수량'])} / {qty(p['판매원가대상수량'])}(절대수량) · 재고 예상이익 계산 가능 {qty(p['재고예상적용수량'])} / {qty(p['재고예상대상수량'])}(양수재고). 매출총이익 추정이며 인건비 등 제외, 미확정 단가·수량은 제외. 재고 예상매출은 가격 유지 및 전량 판매 가정, 확정 수익 아님.")
+
+
+def stock_distribution(r):
+    w=r['warehouses'];t=r['totals'];day=str(pd.Timestamp(r['day']).date()) if pd.notna(r['day']) else '미등록'
+    st.markdown(f"**전체 전산재고 {qty(t['재고수량'])}　|　참고 재고원가 {won(t['참고재고금액'])}**")
+    st.caption(f'재고 기준일 {day} · 원본 전체 창고 범위 · 재고 미확인 {r["missing_snapshot"]:,}종 · 원가 미확정 절대수량 {qty(r["unknown_cost_qty"])}')
+    if w.empty:st.info('재고 자료가 없습니다.');return
+    h=w.loc[w['창고명'].eq(r['hq'])];others=w.loc[~w['창고명'].eq(r['hq'])]
+    def summ(f,field):return f[field].sum(min_count=1) if not f.empty else np.nan
+    hq=summ(h,'재고수량');oth=summ(others,'재고수량')
+    st.markdown(f"**본사 {qty(hq)} · {won(summ(h,'참고재고금액'))}　 /　 본사 외 창고 {qty(oth)} · {won(summ(others,'참고재고금액'))}**")
+    if pd.notna(hq) and pd.notna(oth) and min(hq,oth)>=0 and hq+oth>0:
+        ratio=hq/(hq+oth)*100
+        st.markdown(f'<div style="display:flex;height:38px;border-radius:5px;overflow:hidden;background:#EDF2F6"><div style="width:{ratio:.5f}%;background:#258B80"></div><div style="width:{100-ratio:.5f}%;background:#9DD8D0"></div></div><div style="display:flex;justify-content:space-between;margin:7px 0 16px;color:#24354B;font-size:14px;font-weight:700"><span>본사 {ratio:.1f}%</span><span>본사 외 {100-ratio:.1f}%</span></div>',unsafe_allow_html=True)
+    st.caption('본사 외 창고에는 매장 및 기타 창고가 포함됩니다. 본사와 축을 분리해 작은 매장 재고도 쉽게 비교할 수 있습니다.')
+    horizontal_bar(others,'창고명','재고수량','본사 외 창고별 재고수량',TEAL,'수량',top=None)
+    horizontal_bar(others,'창고명','참고재고금액','본사 외 창고별 참고 재고원가',TEAL,'금액',top=None)
+
+
+def forecast_view(r):
+    f=r['forecast'];day=str(pd.Timestamp(r['day']).date()) if pd.notna(r['day']) else '미등록'
+    if f['curve'].empty:st.info('소진 전망을 계산할 재고 또는 판매 이력이 충분하지 않습니다.');return
+    all_text=f['months100'] or f'{f["horizon"]}개월 내 전량 소진 어려움'
+    if r['missing_snapshot']:all_text+=' (확인 재고만)'
+    ninety=f['months90'] or f'{f["horizon"]}개월 내 미도달'
+    st.markdown(f'<div style="background:white;border-left:5px solid #258B80;padding:18px 23px;border-radius:7px"><div style="color:#64748B;font-size:13px;font-weight:700">재고 기준일 {html.escape(day)}에서 시작하는 소진 시뮬레이션</div><div style="font-size:clamp(21px,2.5vw,32px);font-weight:800;color:#24354B;margin:8px 0">{html.escape(all_text)}</div><div style="font-size:16px;color:#258B80;font-weight:700">90% 소진 예상: {html.escape(ninety)}　|　{f["horizon"]}개월 후 예상 잔량: {html.escape(qty(f["remaining"]))}</div></div>',unsafe_allow_html=True)
+    st.caption(f"{f['basis']} · 양수 보유재고 {qty(f['positive'])} · 음수재고 {qty(f['negative'])} 제외 · 판매속도 미확정 {qty(f['unknown'])} · 판매 이력상 수요 없음 {qty(f['no_demand'])}. 추가 매입 없이 과거 계절별 수요가 반복되고 창고 간 공급이 가능하다는 가정. 기준일 이후 실제 판매는 차감하지 않은 당시 재고의 전망입니다.")
+    z=f['comparison'];years=sorted(z['연도'].unique())
+    if not z.empty:
+        z=z.copy();z['라벨']=z['수량'].map(qty);base=alt.Chart(z).encode(x=alt.X('월:O',sort=list(range(1,13)),title='월',axis=alt.Axis(labelAngle=0)),xOffset='연도:N',y=alt.Y('수량:Q',title='판매수량(개)',axis=alt.Axis(format=',.0f'),scale=alt.Scale(domain=chart_domain(z['수량'],True))),color=alt.Color('연도:N',scale=alt.Scale(domain=years,range=[PALE,BLUE][:len(years)]),legend=alt.Legend(orient='top')),tooltip=['연도','월',alt.Tooltip('수량:Q',format=',.0f')]);display_chart((base.mark_bar(cornerRadiusEnd=3)+base.mark_text(dy=-8,fontSize=12,fontWeight='bold').encode(text='라벨:N',color=alt.value(INK))).properties(height=300,title='작년과 올해 월별 판매량 · 재고 기준일까지'))
+    curve=f['curve'].copy();curve['순서']=range(len(curve));curve['표시']=curve['예상잔량'].map(qty);order=curve['월'].tolist()
+    base=alt.Chart(curve).encode(x=alt.X('월:O',sort=order,title=None,axis=alt.Axis(labelAngle=-45,labelOverlap=True)),y=alt.Y('예상잔량:Q',title='예상 남은 재고(개)',axis=alt.Axis(format=',.0f'),scale=alt.Scale(domain=chart_domain(curve['예상잔량'],True))),tooltip=['월',alt.Tooltip('예상잔량:Q',format=',.0f'),alt.Tooltip('예상소진:Q',format=',.0f')]);area=base.mark_area(color=TEAL,opacity=.13);line=base.mark_line(color='#258B80',strokeWidth=3);points=base.transform_filter('(datum.순서 % 3 == 0)').mark_point(filled=True,color='#258B80',size=48);labels=base.transform_filter('(datum.순서 % 3 == 0)').mark_text(dy=-11,fontSize=12,fontWeight='bold',color=INK).encode(text='표시:N');display_chart((area+line+points+labels).properties(height=350,title='추가 매입하지 않을 경우 예상 재고 감소'))
