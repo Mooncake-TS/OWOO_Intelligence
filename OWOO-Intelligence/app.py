@@ -12,25 +12,62 @@ from core.planning import planning,purchase_review
 from core.presentation import NAVIGATION,export_bytes
 
 st.set_page_config(page_title='OWOO Intelligence',page_icon='📊',layout='wide')
-BLUE='#2864a3'; PALE='#a9c3df'; NAVY='#173653'
+BLUE='#3978CF'; PALE='#B8CCE6'; NAVY='#253B55'
 st.markdown('''<style>
-.stApp {background:#f4f7fb;color:#203249} .block-container{padding:2.5rem 2.2rem 3rem;max-width:1750px}
-[data-testid="stSidebar"]{background:#173653;color:#f5f8fc} [data-testid="stSidebar"] :is(h1,h2,h3,p,label,small,span){color:#f5f8fc!important}
-[data-testid="stSidebar"] [data-baseweb="select"] span{color:#203249!important}
-[data-testid="stSidebar"] button{background:#fff;color:#173653;border:0} [data-testid="stSidebar"] button p{color:#173653!important}
-[data-testid="stSidebar"] [role="radiogroup"] label{padding:.25rem .35rem;border-radius:3px}
-[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked){background:#315b86}
-[data-testid="stMetric"]{background:#fff;border:1px solid #dce5ef;border-top:3px solid #2864a3;padding:16px 18px;border-radius:2px;min-height:112px}
-[data-testid="stMetricValue"]{color:#245789;font-size:clamp(1.15rem,1.8vw,1.8rem)} [data-testid="stMetricLabel"]{color:#63758c}
-[data-testid="stDataFrame"], [data-testid="stVegaLiteChart"]{background:#fff;border-radius:2px}
-[data-testid="stVegaLiteChart"]{border:1px solid #e1e8f0;padding:.55rem}
-h1,h2,h3{color:#173653} h1{font-size:2rem!important} h2{font-size:1.35rem!important} .stCaption{color:#687b90}
-@media(max-width:768px){.block-container{padding:2rem .8rem 2rem} [data-testid="stMetric"]{min-height:85px;padding:9px} h1{font-size:1.55rem!important}}
+:root {
+  --ow-bg: #F5F7FA; --ow-white: #FFFFFF; --ow-ink: #24354B;
+  --ow-muted: #64748B; --ow-accent: #3978CF; --ow-border: #E1E7EF;
+  --ow-tint: #EAF2FE;
+}
+.stApp { background:var(--ow-bg); color:var(--ow-ink); }
+[data-testid="stHeader"] { background:var(--ow-bg); }
+.block-container { max-width:1680px; padding:2.5rem 2.5rem 3rem; }
+/* White navigation rail; native radio controls stay keyboard accessible. */
+[data-testid="stSidebar"] { background:#FFFFFF; border-right:1px solid var(--ow-border); color:var(--ow-ink); }
+[data-testid="stSidebar"] [data-testid="stSidebarContent"] { background:#FFFFFF; }
+[data-testid="stSidebar"] :is(h1,h2,h3) { color:var(--ow-ink); }
+[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p { color:var(--ow-muted); font-size:.76rem; font-weight:650; letter-spacing:.025em; }
+[data-testid="stSidebar"] [data-testid="stCaptionContainer"] { color:var(--ow-muted); }
+[data-testid="stSidebar"] [role="radiogroup"] { gap:3px; }
+[data-testid="stSidebar"] [role="radiogroup"] label { border:1px solid transparent; border-radius:7px; padding:.42rem .55rem; margin:0; transition:background .12s ease; }
+[data-testid="stSidebar"] [role="radiogroup"] label:hover { background:#F3F6FA; }
+[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) { background:var(--ow-tint); border-color:#D8E7FA; }
+[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) p { color:#245DAD; font-weight:650; }
+[data-testid="stSidebar"] [data-testid="stButton"] button { background:#FFFFFF; color:#33465D; border:1px solid #DCE4EE; border-radius:7px; }
+.ow-brand { display:flex; align-items:center; gap:12px; padding:5px 1px 18px; border-bottom:1px solid var(--ow-border); margin-bottom:8px; }
+.ow-brand-mark { display:grid; place-items:center; width:40px; height:40px; flex-shrink:0; background:#3978CF; color:#fff; border-radius:9px; font-size:15px; font-weight:750; letter-spacing:-.07em; }
+.ow-brand-name { color:#24354B; font-size:1.1rem; line-height:1.15; font-weight:750; letter-spacing:-.035em; }
+.ow-brand-sub { color:#64748B; font-size:.66rem; font-weight:550; letter-spacing:.09em; margin-top:5px; }
+.ow-kicker { font-size:.74rem; font-weight:650; letter-spacing:.09em; color:#64748B; margin:0 0 -.45rem; text-transform:uppercase; }
+/* Quiet card surfaces, no dark bands or heavy outlines. */
+[data-testid="stMetric"] { background:#FFFFFF; border:1px solid var(--ow-border); padding:17px 19px 15px; border-radius:9px; min-height:112px; box-shadow:0 2px 5px rgba(36,53,75,.035); }
+[data-testid="stMetricValue"] { color:#24354B; font-size:clamp(1.12rem,1.65vw,1.75rem); font-weight:700; letter-spacing:-.04em; font-variant-numeric:tabular-nums; }
+[data-testid="stMetricLabel"] { color:#64748B; font-weight:500; }
+[data-testid="stDataFrame"], [data-testid="stVegaLiteChart"] { background:#FFFFFF; border-radius:8px; }
+[data-testid="stVegaLiteChart"] { border:1px solid var(--ow-border); padding:.7rem; }
+[data-testid="stExpander"] details { background:#FFFFFF; border:1px solid var(--ow-border); border-radius:8px; }
+[data-testid="stTabs"] [role="tablist"] { border-bottom-color:#DCE4EE; }
+[data-testid="stButton"] button, [data-testid="stDownloadButton"] button { border-radius:7px; }
+[data-testid="stButton"] button[kind="secondary"], [data-testid="stDownloadButton"] button[kind="secondary"] { background:#FFFFFF; border-color:#DCE4EE; color:#33465D; }
+[data-testid="stButton"] button[kind="primary"] { background:#3978CF; border-color:#3978CF; color:#FFFFFF; }
+[data-testid="stMain"] :is(h1,h2,h3) { color:#24354B; letter-spacing:-.035em; }
+[data-testid="stMain"] h1 { font-size:clamp(1.65rem,2.3vw,2.15rem); font-weight:720; }
+[data-testid="stMain"] h2 { font-size:1.32rem; font-weight:650; }
+[data-testid="stMain"] h3 { font-size:1.10rem; font-weight:650; }
+[data-testid="stCaptionContainer"] { color:#64748B; }
+hr { border-color:#E1E7EF; }
+@media(max-width:768px) {
+  .block-container { padding:2rem 1rem 2rem; }
+  [data-testid="stMetric"] { min-height:85px; padding:12px; }
+  [data-testid="stMetricValue"] { font-size:1.15rem; }
+  [data-testid="stVegaLiteChart"] { padding:.35rem; }
+}
 </style>''',unsafe_allow_html=True)
-st.sidebar.title('OWOO Intelligence');st.sidebar.caption('THEME TEAM  /  V1.0')
+st.sidebar.markdown('''<div class="ow-brand"><div class="ow-brand-mark">OW</div><div><div class="ow-brand-name">OWOO Intelligence</div><div class="ow-brand-sub">THEME TEAM / V1.1</div></div></div>''',unsafe_allow_html=True)
 section=st.sidebar.radio('업무 영역',list(NAVIGATION),key='nav_section')
 menu=st.sidebar.radio('분석 메뉴',NAVIGATION[section],key='nav_'+section)
 root=Path(os.environ.get('OWOO_DATA_DIR',str(ROOT/'data'))).expanduser().resolve()
+st.markdown(f'<div class="ow-kicker">OWOO / {section}</div>',unsafe_allow_html=True)
 st.title(menu)
 try:
     config=settings();sig=signature(root)
@@ -409,7 +446,7 @@ elif menu=='AI 매출예측·사업계획':
     st.caption('시나리오 범위는 사용자가 정한 변화 폭이며 통계적 신뢰구간이 아닙니다. 확인된 과거 실적은 시나리오로 변경하지 않습니다.')
     st.subheader('03. 월별 매출계획 및 Rolling Forecast')
     z=q.melt(id_vars='월',value_vars=['실적','기준','보수적','낙관적'],var_name='구분',value_name='금액');z['억원']=z['금액']/1e8
-    st.altair_chart(alt.Chart(z).mark_line(point=True).encode(x=alt.X('월:O',title=None,axis=alt.Axis(labelAngle=-40)),y=alt.Y('억원:Q',title='억원'),color=alt.Color('구분:N',scale=alt.Scale(domain=['실적','기준','보수적','낙관적'],range=[NAVY,BLUE,'#b5c5d7','#72a4bd'])),tooltip=['월','구분',alt.Tooltip('억원:Q',format='.2f')]).properties(height=280),use_container_width=True)
+    st.altair_chart(alt.Chart(z).mark_line(point=True).encode(x=alt.X('월:O',title=None,axis=alt.Axis(labelAngle=-40)),y=alt.Y('억원:Q',title='억원'),color=alt.Color('구분:N',scale=alt.Scale(domain=['실적','기준','보수적','낙관적'],range=[NAVY,BLUE,'#A9B8CA','#62A8A7'])),tooltip=['월','구분',alt.Tooltip('억원:Q',format='.2f')]).properties(height=280),use_container_width=True)
     target=st.number_input('최초 연간 사업계획 목표 (억원, 0=미설정)',min_value=0.,value=0.,step=1.)
     if target>0 and pd.notna(annual('기준')):st.metric('예상 연간 목표 달성률',f"{annual('기준')/1e8/target*100:.1f}%")
     show(q,'annual_sales_forecast');st.caption('기준일/계획연도를 변경하면 완료 월 실적 + 이후 전망으로 재계산합니다. 2년 전 동월 사용 여부는 참조월로 표시합니다. 최초 목표와 전망은 파일로 저장해 보존하세요. 서버 영구 저장은 하지 않습니다.')
@@ -464,5 +501,5 @@ elif menu=='데이터 품질':
 else:
     st.subheader('현재 설정 (읽기 전용)');st.json(config);st.caption('config/settings.json을 수정하면 다음 실행 시 반영됩니다.')
     st.subheader('인식 창고');st.dataframe(pd.DataFrame({'창고명':d['warehouses']}),hide_index=True)
-    st.subheader('운영 안내');st.write('V1.0 · 기존 분석 기능 유지 / 데이터·화면 최적화 / 운영 검증')
+    st.subheader('운영 안내');st.write('V1.1 · 밝은 디자인 / 기존 분석 기능 유지 / 운영 검증')
     st.warning('실시간 발주, 실제 로트 추적, 확정 원가 및 자체 로그인은 제공하지 않습니다. Streamlit 비공개 앱 및 승인된 계정으로 접근을 제한하세요. AI 예측은 검토용입니다.')
