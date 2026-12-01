@@ -8,6 +8,7 @@ from core.loader import ROOT,FOLDERS,signature,settings,namekey
 from core.engine import prepare,purchase_prices,reconcile
 from core.analytics import coverage,monthly,supplier_codes,stock_check
 from core.inventory_analytics import inventory_health,sellthrough
+from core.planning import planning,purchase_review
 
 st.set_page_config(page_title='OWOO Intelligence',page_icon='📊',layout='wide')
 BLUE='#2864a3'; PALE='#a9c3df'; NAVY='#173653'
@@ -21,13 +22,13 @@ st.markdown('''<style>
 [data-testid="stDataFrame"], [data-testid="stVegaLiteChart"]{background:#fff;border-radius:2px}
 h1,h2,h3{color:#173653} .stCaption{color:#687b90}
 </style>''',unsafe_allow_html=True)
-st.sidebar.title('OWOO Intelligence');st.sidebar.caption('THEME TEAM  /  V0.3')
+st.sidebar.title('OWOO Intelligence');st.sidebar.caption('THEME TEAM  /  V0.4')
 root=Path(os.environ.get('OWOO_DATA_DIR',str(ROOT/'data'))).expanduser().resolve();config=settings();sig=signature(root)
 @st.cache_data(show_spinner=False,max_entries=1)
 def cached(path,files,config_json):
     return prepare(path,json.loads(config_json))
 if st.sidebar.button('데이터 다시 읽기',use_container_width=True):cached.clear();st.rerun()
-menu=st.sidebar.radio('분석 메뉴',['종합현황','거래처별 분석','상품별 분석','매장별 분석','재고 건전성','매입 후 판매율','창고이동 분석','재고수불 검증','데이터 품질','설정 및 개발계획'])
+menu=st.sidebar.radio('분석 메뉴',['종합현황','거래처별 분석','상품별 분석','매장별 분석','재고 건전성','매입 후 판매율','창고이동 분석','부족상품·긴급발주','재고 재배치','매입 적절성 검토','재고수불 검증','데이터 품질','설정 및 개발계획'])
 st.sidebar.caption('원본 읽기 전용 · 내부 조달/반출 분리')
 st.title(menu)
 if not sig:st.warning('data 폴더에 원본 파일을 넣어주세요.');st.code('\n'.join(f'data/{x}/' for x in FOLDERS.values()));st.stop()
@@ -130,7 +131,7 @@ if menu in ['종합현황','거래처별 분석','상품별 분석','매장별 �
             st.subheader('상품군별 매출');bar(group(ss,['대분류']),'대분류')
         with r:
             st.subheader('매장·창고별 매출 TOP 10');bar(group(ss,['창고명']),'창고명',top=10)
-        st.subheader('데이터 상태');st.caption('재고 및 공급처 귀속은 별도 메뉴에서 확인합니다. 긴급발주·소진율은 범위 확정 및 후속 개발 전까지 제공하지 않습니다.')
+        st.subheader('데이터 상태');st.caption('재고 및 공급처 귀속은 별도 메뉴에서 확인합니다. 부족상품·재배치·매입 적절성은 별도 메뉴에서 조건부로 검토할 수 있습니다.')
         show(stock_check(d),'stock_check_overview')
     elif menu=='거래처별 분석':
         mode=st.radio('조달 경로',['전체','외부','내부'],horizontal=True);pool=pp if mode=='전체' else external(pp) if mode=='외부' else internal(pp)
@@ -244,6 +245,75 @@ elif menu=='창고이동 분석':
     with l:st.subheader('출고 창고');bar(group(t,['출고창고명'],'수량'),'출고창고명','수량')
     with r:st.subheader('입고 창고');bar(group(t,['입고창고명'],'수량'),'입고창고명','수량')
     st.subheader('창고 간 이동 경로');show(group(t,['출고창고명','입고창고명'],'수량'),'transfer_routes');st.subheader('품목별 이동내역');show(group(t,['연결품목코드','출고창고명','입고창고명'],'수량'),'transfer_products')
+elif menu in ['부족상품·긴급발주','재고 재배치']:
+    if stock.empty:st.info('재고 자료 없음');st.stop()
+    dates=sorted(stock['기준일'].unique(),reverse=True)
+    day=st.selectbox('분석 재고 기준일',dates,format_func=lambda x:str(pd.Timestamp(x).date()))
+    whs=sorted(set(stock.loc[stock['기준일'].eq(day),'창고명'])-{''})
+    age=(pd.Timestamp.now(tz='Asia/Seoul').tz_localize(None).normalize()-pd.Timestamp(day)).days
+    st.warning(f'기준일 {pd.Timestamp(day).date()} · 현재로부터 {age}일 경과. 과거 스냅샷 기반 시뮬레이션이며 실시간 발주 지시가 아닙니다. 미입고 발주잔량·확정 납기·예약재고 미확보.')
+    if not config.get('warehouse_scope_confirmed') or not config.get('snapshot_timing_confirmed'):
+        st.warning('테마팀 창고 범위/재고 기준시점 미확정. 모든 결과는 검토 후보이며 발주 확정 금지.')
+    st.caption('선택한 창고 안에서만 재배치·조달을 계산합니다. 신규 상품 및 운영 종료 매장, 실제 이동 소요일은 담당자가 별도 확인해야 합니다.')
+    defaults=[x for x in whs if x not in config.get('excluded_warehouses',[]) and namekey(x) not in {namekey('영우 총판'),namekey('영우_총판'),namekey('영우 온라인'),namekey('영우_온라인')}]
+    wh=st.multiselect('검토할 창고 범위 (실제 테마팀 창고인지 확인)',whs,default=defaults)
+    if not wh:st.info('검토 창고를 선택하세요.');st.stop()
+    with st.form('plan_params'):
+        c=st.columns(4);lead=c[0].number_input('납기 가정(일)',min_value=1,max_value=180,value=7);safety=c[1].number_input('안전재고(일)',min_value=0,max_value=90,value=7);review=c[2].number_input('발주 주기(일)',min_value=1,max_value=90,value=14);window=c[3].selectbox('최근 판매 조회일수',[14,30,60,90],index=1)
+        method=st.radio('수요 기준',['최근 판매속도','전년 동일 예정기간'],horizontal=True)
+        st.caption('전년 동일 예정기간: 기준일 다음날부터 납기+안전+발주주기에 해당하는 기간을 1년 전으로 이동하여 비교. 최근 판매속도는 계절 변화에 취약합니다.')
+        submitted=st.form_submit_button('검토 목록 계산',type='primary')
+    params=(sig,json.dumps(config,ensure_ascii=False,sort_keys=True),str(day),tuple(wh),int(lead),int(safety),int(review),int(window),method)
+    if submitted:
+        with st.spinner('품목별 수요·재고 및 중복 없는 재배치 계산 중…'):
+            st.session_state['planning_result']=(params,planning(d,day,wh,lead,safety,review,window,method))
+    result=st.session_state.get('planning_result')
+    if result is None or result[0]!=params:st.info('범위와 조건을 확인하고 검토 목록 계산을 눌러주세요.');st.stop()
+    z,local,moves,info=result[1]
+    st.caption(f"수요 조회기간 {info['start'].date()} ~ {info['end'].date()} · 정상 외부 순판매만 사용 · 미연결 {info['unresolved']:,}행 / 수량누락 {info['missing_qty']:,}행")
+    if not info['complete']:st.error('판매 조회기간 불완전: 부족량과 재배치량을 산출하지 않습니다.')
+    if z.empty:st.info('검토 대상 없음');st.stop()
+    st.info('재발주 기준 = 일평균 수요 × (납기+안전일수), 목표재고 = 일평균 수요 × (납기+안전+발주주기). 재배치는 즉시 도착하고 이동비용이 없다고 가정. 미연결 판매·품절로 제한된 판매·폐점 및 내부 반출 수요 등은 충분히 반영되지 않습니다. 판매 관측이 없다는 이유로 실제 수요가 없다고 확정하지 않습니다.')
+    if menu=='부족상품·긴급발주':
+        c=st.columns(4);c[0].metric('긴급 조달 검토 품목',n(z['우선순위'].eq('긴급 조달 검토').sum()));c[1].metric('조달 검토 품목',n(z['우선순위'].eq('조달 검토').sum()));c[2].metric('재배치 후 목표재고 부족량',n(z['조달검토량'].sum(min_count=1)));c[3].metric('판단 유보 품목',n((~z['평가가능']).sum()))
+        st.subheader('품목별 조달 검토 리스트')
+        l,r=st.columns(2);status=l.multiselect('우선순위',['긴급 조달 검토','조달 검토','재배치 우선','목표재고 미달','판단 유보','유지/수요 미관측'],default=['긴급 조달 검토','조달 검토','목표재고 미달']);cat=r.selectbox('대분류',['전체']+sorted(z['대분류'].dropna().unique()) if '대분류' in z else ['전체'])
+        z=subfilter(z,'대분류',cat)
+        if status:z=z[z['우선순위'].isin(status)]
+        term=st.text_input('품목코드 / 모델 / 상품명 / 관측 조달처 검색')
+        if term:
+            mask=pd.Series(False,index=z.index)
+            for col in ['품목코드','모델번호','품목명','관측조달처']:
+                if col in z:mask|=z[col].astype(str).str.contains(term,case=False,regex=False,na=False)
+            z=z[mask]
+        rank={'긴급 조달 검토':0,'조달 검토':1,'목표재고 미달':2,'재배치 우선':3,'판단 유보':4,'유지/수요 미관측':5}
+        z=z.assign(_rank=z['우선순위'].map(rank)).sort_values(['_rank','조달검토량'],ascending=[True,False]).drop(columns='_rank')
+        show(z,'planning_purchase')
+        st.subheader('창고별 상세 부족량 및 커버일');show(local[local['품목코드'].isin(z['품목코드'])].sort_values('재배치후부족량',ascending=False),'planning_warehouse')
+    else:
+        c=st.columns(3);c[0].metric('재배치 검토 품목',n(moves['품목코드'].nunique()) if not moves.empty else '0');c[1].metric('검토 이동량',n(moves['이동검토량'].sum()) if info['complete'] else '—');c[2].metric('이동 경로',n(len(moves)))
+        if moves.empty:st.info('조건에 맞는 재배치 후보 없음.');st.stop()
+        l,r=st.columns(2);fr=l.multiselect('보내는 창고',sorted(moves['출고창고'].unique()));to=r.multiselect('받는 창고',sorted(moves['입고창고'].unique()));cat=st.selectbox('대분류',['전체']+sorted(moves['대분류'].dropna().unique()) if '대분류' in moves else ['전체']);moves=subfilter(moves,'대분류',cat)
+        if fr:moves=moves[moves['출고창고'].isin(fr)]
+        if to:moves=moves[moves['입고창고'].isin(to)]
+        st.subheader('창고별 이동 후보');bar(group(moves,['출고창고'],'이동검토량'),'출고창고','이동검토량');show(group(moves,['출고창고','입고창고'],'이동검토량'),'plan_routes');show(moves.sort_values('이동검토량',ascending=False),'plan_moves')
+        st.caption('보내는 창고의 목표재고를 남기는 조건으로 배정. 필터는 이미 계산된 전체 배정 결과의 일부를 표시합니다.')
+elif menu=='매입 적절성 검토':
+    days=sorted(d['stock_totals']['기준일'].unique()) if not d['stock_totals'].empty else []
+    if len(days)<2:st.info('기초·기말 재고 스냅샷 필요');st.stop()
+    c=st.columns(2);b=c[0].selectbox('기말 기준일',days[1:][::-1],format_func=lambda v:str(pd.Timestamp(v).date()));a=c[1].selectbox('기초 기준일',[v for v in days if v<b],format_func=lambda v:str(pd.Timestamp(v).date()))
+    l,r=st.columns(2);low=l.slider('과다 검토: 추정 최대 판매율 이하 (%)',0,70,40);high=r.slider('높은 판매율: 추정 최소 판매율 이상 (%)',71,100,90)
+    st.warning('실제 발주일·발주잔량·품절일이 없어 과다/과소 의심을 선별하는 화면입니다. 연간 적절성은 연초·연말 스냅샷 필요. 현재는 선택한 스냅샷 사이의 전산 조달 실적만 평가합니다. 모든 원본 창고 동일 범위 가정.')
+    with st.spinner('기초·기말 및 거래 수불 대조 중…'):z,complete,unresolved=purchase_review(d,a,b,low,high)
+    if z.empty:st.info('평가 대상 없음');st.stop()
+    if not complete:st.error('거래 조회기간 불완전: 평가 유보')
+    st.caption(f'미연결 거래 {unresolved:,}행 · 정상 판매율은 내부 반출 제외 · 실제 공급처별 판매 로트 미확정')
+    c=st.columns(4);c[0].metric('당기 순조달 품목',n(len(z)));c[1].metric('과다 검토',n(z['평가'].eq('과다 조달 검토').sum()));c[2].metric('과소 의심',n(z['평가'].eq('과소 조달 의심').sum()));c[3].metric('판단 유보',n(z['평가'].eq('판단 유보').sum()))
+    counts=z['평가'].value_counts().rename_axis('평가').reset_index(name='품목수');bar(counts,'평가','품목수')
+    l,r=st.columns(2);status=l.multiselect('평가 유형',sorted(z['평가'].unique()));cat=r.selectbox('대분류',['전체']+sorted(z['대분류'].dropna().unique()) if '대분류' in z else ['전체']);z=subfilter(z,'대분류',cat)
+    if status:z=z[z['평가'].isin(status)]
+    st.caption('과다: 조건부 최대 판매율이 기준 이하이며 잔량 존재. 과소: 기말 0 및 정상 판매 존재(품절 확정 아님). 그 외에는 적정 발주로 확정하지 않습니다.')
+    show(z.sort_values('조달',ascending=False),'purchase_review')
 elif menu=='재고수불 검증':
     st.warning('잠정 계산입니다. 기초 기준일 당일 제외·기말 당일 포함 가정, HQ 매입 가정, 폐기 창고 미확인, 이관과 이동의 중복 가능성 및 미연결 거래가 존재합니다. 발주 확정에 사용하지 마세요.')
     exclude=st.multiselect('잠정 계산에서 제외할 창고',d['warehouses'],default=[x for x in config['excluded_warehouses'] if x in d['warehouses']]);cfg={**config,'excluded_warehouses':exclude}
@@ -271,5 +341,5 @@ elif menu=='데이터 품질':
 else:
     st.subheader('현재 설정 (읽기 전용)');st.json(config);st.caption('config/settings.json을 수정하면 다음 실행 시 반영됩니다.')
     st.subheader('인식 창고');st.dataframe(pd.DataFrame({'창고명':d['warehouses']}),hide_index=True)
-    st.subheader('개발 계획');st.write('V0.3 재고 건전성·조건부 매입분 판매율·창고이동 → V0.4 발주·재배치 → V0.5 LSTM/사업계획 → V1.0 권한 및 배포')
-    st.warning('V0.3에는 실시간 발주, 실제 로트 추적, 원가 확정, AI 예측 및 접근 권한 인증이 아직 없습니다. 비공개 앱에서 검증 후 사용하세요.')
+    st.subheader('개발 계획');st.write('V0.4 부족상품·조건부 발주·재배치·매입 적절성 → V0.5 LSTM/사업계획 → V1.0 권한 및 배포')
+    st.warning('V0.4에는 실시간 발주, 실제 로트 추적, 원가 확정, AI 예측 및 접근 권한 인증이 아직 없습니다. 비공개 앱에서 검증 후 사용하세요.')
