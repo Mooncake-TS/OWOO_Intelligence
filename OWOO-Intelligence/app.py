@@ -63,9 +63,9 @@ hr { border-color:#E1E7EF; }
   [data-testid="stVegaLiteChart"] { padding:.35rem; }
 }
 </style>''',unsafe_allow_html=True)
-st.sidebar.markdown('''<div class="ow-brand"><div class="ow-brand-mark">OW</div><div><div class="ow-brand-name">OWOO Intelligence</div><div class="ow-brand-sub">THEME TEAM / V1.1.1</div></div></div>''',unsafe_allow_html=True)
-section=st.sidebar.radio('업무 영역',list(NAVIGATION),key='nav_section')
-menu=st.sidebar.radio('분석 메뉴',NAVIGATION[section],key='nav_'+section)
+st.sidebar.markdown('''<div class="ow-brand"><div class="ow-brand-mark">OW</div><div><div class="ow-brand-name">OWOO Intelligence</div><div class="ow-brand-sub">THEME TEAM / V1.2</div></div></div>''',unsafe_allow_html=True)
+section='재고 분석'
+menu=st.sidebar.radio('분석 메뉴',['재고율 분석'],key='nav_inventory_v12')
 root=Path(os.environ.get('OWOO_DATA_DIR',str(ROOT/'data'))).expanduser().resolve()
 st.markdown(f'<div class="ow-kicker">OWOO / {section}</div>',unsafe_allow_html=True)
 st.title(menu)
@@ -87,6 +87,9 @@ def cached(path,files,config_json):
     return result
 @st.cache_data(show_spinner=False,max_entries=3)
 def calc_cached(revision,method,args,_data):
+    if method=='supplier_fifo':
+        from core.supplier_inventory import fifo
+        return fifo(_data,*args)
     if method=='health':return inventory_health(_data,*args)
     if method=='sellthrough':return sellthrough(_data,*args)
     if method=='review':return purchase_review(_data,*args)
@@ -98,7 +101,7 @@ def forecast_cached(series,year,cut):
     return business_plan(series,year,cut)
 if st.sidebar.button('데이터 다시 읽기',use_container_width=True):
     cached.clear();calc_cached.clear();forecast_cached.clear()
-    for key in ('planning_result','recon','forecast_params'):st.session_state.pop(key,None)
+    for key in ('planning_result','recon','forecast_params','supplier_fifo_params'):st.session_state.pop(key,None)
     st.rerun()
 st.sidebar.caption('원본 읽기 전용 · 내부 조달/반출 분리')
 if not sig:st.warning('data 폴더에 원본 파일을 넣어주세요.');st.code('\n'.join(f'data/{x}/' for x in FOLDERS.values()));st.stop()
@@ -117,9 +120,9 @@ with st.sidebar.expander('데이터 기준 및 상태',expanded=False):
         last=frame[col].max() if col in frame and not frame.empty else pd.NaT
         st.caption(f'{label}: {pd.Timestamp(last).date() if pd.notna(last) else "미등록"}')
     st.caption(f'원본 {len(sig):,}개 · 검증 경고 {len(issues):,}건')
-if not issues.empty and issues['상태'].eq('오류').any():st.warning('파일 오류 또는 기간 중복이 있습니다. 데이터 품질 메뉴를 확인하세요. 현재 결과는 부분 자료일 수 있습니다.')
+if not issues.empty and issues['상태'].eq('오류').any():st.warning('파일 오류 또는 기간 중복이 있습니다. 서버 로그 및 원본 파일을 확인하세요. 현재 결과는 부분 자료일 수 있습니다.')
 if m.empty and menu not in ('데이터 품질','설정 및 개발계획'):
-    st.error('상품마스터가 없거나 읽을 수 없어 분석을 중단했습니다. 데이터 품질 메뉴에서 확인하세요.');st.stop()
+    st.error('상품마스터가 없거나 읽을 수 없어 분석을 중단했습니다. 원본 파일을 확인하세요.');st.stop()
 
 def n(v):return f'{v:,.0f}' if pd.notna(v) else '—'
 def money(v):return f'{v/1e8:,.2f}억 원' if pd.notna(v) else '—'
@@ -198,7 +201,88 @@ def choose_period():
     else:c[2].caption(f'조회기간: {a} ~ {b}')
     return a,b
 
-if menu in ['종합현황','거래처별 분석','상품별 분석','매장별 분석']:
+if menu=='재고율 분석':
+    from core.supplier_inventory import summary,monthly_qty,item_detail,qty,ratio,candy_codes,quantity_filter,DAYS,cohort_table
+    st.caption('거래처별 매입 상품의 판매성과 · 수량 기준 · 사탕 및 내부 반출 제외')
+    a,b=choose_period();a,b=pd.Timestamp(a),pd.Timestamp(b)
+    f1,f2=st.columns(2);cat=f1.selectbox('대분류',['전체']+sorted(set(m['대분류'])-{'','전체'}));sub=f2.selectbox('소분류',['전체']+sorted(set(subfilter(m,'대분류',cat)['소분류'])-{'','전체','사탕'}))
+    pp,ss,sets,table=summary(d,a,b,cat,sub)
+    pc='purchase' not in d['blocked'] and coverage(manifest,'매입현황',a,b);sc='sales' not in d['blocked'] and coverage(manifest,'판매현황',a,b)
+    ptotal=qty(pp) if pc or not pp.empty else np.nan;stotal=qty(ss) if sc or not ss.empty else np.nan
+    known=pc and sc and (pp.empty or pp['수량'].notna().all()) and (ss.empty or ss['수량'].notna().all())
+    def pct(v):return f'{v:,.1f}%' if pd.notna(v) else '—'
+    def chart_qty(x,y,cumulative=False):
+        z=monthly_qty(d,x,y,a,b);field='누적수량' if cumulative else '수량'
+        base=alt.Chart(z).encode(x=alt.X('월:O',title=None,axis=alt.Axis(labelAngle=-35)),y=alt.Y(f'{field}:Q',title='수량 (개)'),color=alt.Color('구분:N',scale=alt.Scale(domain=['매입','판매'],range=[PALE,BLUE]),title=None),tooltip=['월','구분','상태',alt.Tooltip(f'{field}:Q',format=',.0f')])
+        chart=base.mark_line(point=True) if cumulative else base.mark_bar().encode(xOffset='구분:N')
+        st.altair_chart(chart.properties(height=250),use_container_width=True)
+        gaps=z.loc[z['상태'].ne('완전 조회'),['월','구분','상태']]
+        if not gaps.empty:st.caption('미등록/불완전 월은 공란, 수량 누락은 잠정 관측치입니다. 누적은 최초 공란 이후 미산출.');st.dataframe(gaps,hide_index=True,use_container_width=True)
+    st.subheader('01. 종합 매입·판매 현황')
+    c=st.columns(4);c[0].metric('총 순조달수량',n(ptotal)+'개');c[1].metric('총 정상 순판매수량',n(stotal)+'개');c[2].metric('기간 판매/매입',pct(ratio(stotal,ptotal)) if known else '—');c[3].metric('매입·판매 차이',n(ptotal-stotal)+'개' if known else '—')
+    st.caption('순수량은 반품 포함. 내부 조달 포함, 내부 반출 제외. 판매/매입은 기초재고를 포함할 수 있어 100%를 넘을 수 있으며 매입·판매 차이는 실제 재고가 아닙니다.')
+    if not known:st.warning('선택 기간에 미등록 자료 또는 수량 공란이 있어 확보된 수량만 표시하며 비율은 산출하지 않습니다.')
+    chart_qty(pp,ss)
+    st.subheader('02. 거래처별 매입 및 판매성과')
+    st.caption('단독 관측 조달처 상품의 관련 판매만 해당 거래처에 표시합니다. 복수 조달처 상품 판매는 공통 행으로 한 번만 집계하며 실제 매입 로트 귀속은 아닙니다.')
+    if not table.empty:
+        chart=table.head(20).melt(id_vars='거래처',value_vars=['순조달수량','관련 순판매 (중복 제거)'],var_name='구분',value_name='수량')
+        st.altair_chart(alt.Chart(chart).mark_bar().encode(y=alt.Y('거래처:N',sort=table.head(20)['거래처'].tolist(),title=None),yOffset='구분:N',x=alt.X('수량:Q',title='수량 (개)'),color=alt.Color('구분:N',scale=alt.Scale(domain=['순조달수량','관련 순판매 (중복 제거)'],range=[PALE,BLUE]),title=None),tooltip=['거래처','구분',alt.Tooltip('수량:Q',format=',.0f')]).properties(height=max(180,27*len(table.head(20)))),use_container_width=True)
+        show(table,'supplier_quantity_summary')
+    st.subheader('03. 거래처 상세 분석')
+    partners=sorted(set(pp['거래처통합명'])-{''}) if not pp.empty else []
+    if not partners:st.info('해당 기간에 조회할 거래처가 없습니다.');st.stop()
+    partner=st.selectbox('거래처 선택',partners,key='inv_partner')
+    x,y,items=item_detail(d,pp,ss,sets,partner)
+    codes=set(x['연결품목코드'])-{''};shared={c for c in codes if len(sets.get(c,()))>1};exclusive=codes-shared
+    y_single=y.loc[y['연결품목코드'].isin(exclusive)] if not y.empty else y
+    x_single=x.loc[x['연결품목코드'].isin(exclusive)]
+    comparable=known and not shared and x['연결품목코드'].ne('').all() and (y.empty or y['수량'].notna().all())
+    c=st.columns(4);c[0].metric('거래처 순매입',n(qty(x))+'개');c[1].metric('관련 상품 순판매',n(qty(y))+'개' if sc or not y.empty else '—');c[2].metric('판매/매입',pct(ratio(qty(y),qty(x))) if comparable else '—');c[3].metric('복수 조달처 상품',n(len(shared))+'종')
+    st.caption('관련 상품 판매는 선택 기간에 매입한 품목의 정상 판매 이력입니다. 복수 조달처 상품은 다른 거래처 화면에서도 참고용으로 조회될 수 있으며, 전체 합산에는 중복 반영하지 않습니다.')
+    if shared:st.info('복수 조달처 상품이 있어 전체 비율을 표시하지 않습니다. 단독 관측 품목만의 판매/매입: '+(pct(ratio(qty(y_single),qty(x_single))) if known else '—'))
+    t1,t2=st.tabs(['월별 매입·판매','누적 매입·판매'])
+    with t1:chart_qty(x,y)
+    with t2:chart_qty(x,y,True)
+    st.markdown('**상품별 판매성과 및 전산재고**')
+    if not items.empty:
+        if not known:items['판매/매입(%)']=np.nan
+        if not sc:items.loc[~items['품목코드'].isin(set(y['연결품목코드']) if not y.empty else set()),'관련 순판매']=np.nan
+        dates=sorted(stock['기준일'].unique(),reverse=True) if not stock.empty else []
+        if dates:
+            day=st.selectbox('재고 기준일',dates,format_func=lambda v:str(pd.Timestamp(v).date()),key='inv_stock_day');snap=stock.loc[stock['기준일'].eq(day)&stock['품목코드'].isin(codes)];items['순 전산재고']=items['품목코드'].map(snap.groupby('품목코드')['재고수량'].sum(min_count=1));snapshot_note(day)
+        else:snap=pd.DataFrame()
+        models=sorted(set(items['모델번호'].dropna())-{''});model=st.selectbox('모델번호',['전체']+models,key='inv_model');detail=items if model=='전체' else items.loc[items['모델번호'].eq(model)]
+        show(detail,'supplier_item_quantity');labels=detail.set_index('품목코드')['품목명'].to_dict();sku=st.selectbox('상품 상세 선택',['전체']+detail['품목코드'].tolist(),key='inv_sku',format_func=lambda k:'전체' if k=='전체' else k+' · '+str(labels.get(k,'')))
+        focus=set(detail['품목코드']) if sku=='전체' else {sku};xp=x.loc[x['연결품목코드'].isin(focus)];ys=y.loc[y['연결품목코드'].isin(focus)] if not y.empty else y
+        if model!='전체' or sku!='전체':st.markdown('**선택 상품 월별 매입·판매**');chart_qty(xp,ys)
+        l,r=st.columns(2)
+        with l:
+            st.markdown('**매장별 정상 판매수량**');by=group(ys,['창고명'],'수량');bar(by,'창고명','수량');show(by,'supplier_store_quantity')
+        with r:
+            st.markdown('**창고별 전산재고**');by=group(snap.loc[snap['품목코드'].isin(focus)],['창고명'],'재고수량') if not snap.empty else pd.DataFrame();bar(by,'창고명','재고수량');show(by,'supplier_stock_quantity')
+        with st.expander('매입·판매 일자별 거래 상세'):
+            show(xp[['거래일','연결품목코드','수량']].sort_values('거래일'),'supplier_receipt_days');show(ys[['거래일','연결품목코드','창고명','수량']].sort_values('거래일') if not ys.empty else ys,'supplier_sale_days')
+    st.subheader('04. 매입 후 경과기간별 판매율 (조건부 FIFO)')
+    st.caption('기초 스냅샷 당일 마감 가정, 전체 원본 창고를 단일 범위로 가정합니다. 기초재고부터 먼저 소진하며 내부 반출·자가사용·폐기는 판매에서 제외합니다. 음수·반품·수불 불일치 품목 및 같은 날 복수 거래처 조달 품목은 판단 유보합니다. 실제 로트 추적이 아닙니다.')
+    st.caption('관측 종료일은 위 조회 종료일입니다. 30~180일 경과하지 않은 매입분은 해당 기간의 분모에서 제외합니다.')
+    params=(revision,str(a),str(b),cat,sub)
+    if st.button('매입 후 판매속도 계산',type='primary'):st.session_state['supplier_fifo_params']=params
+    if st.session_state.get('supplier_fifo_params')==params:
+        with st.spinner('FIFO 추정 및 재고수불 검증 중…'):lots,meta=calc_cached(revision,'supplier_fifo',(a,b,cat,sub),d)
+        st.caption(' · '.join(f'{k}: {v}' for k,v in meta.items() if v is not None))
+        if lots.empty:st.info('조건에 맞는 매입분이 없습니다. 위 사유를 확인하거나 재고 기준일 이후의 짧은 기간을 선택하세요.')
+        else:
+            z=lots.loc[lots['거래처'].eq(partner)&lots['품목코드'].isin(focus if not items.empty else codes)];observed=qty(x.loc[x['수량'].gt(0)]);valid=z['매입수량'].sum();st.caption(f'선택 범위 추정대상 매입 {n(valid)}개 / 거래처 양수 매입 {n(observed)}개 (상품 필터 적용 시 분자가 더 좁음). 미연결 거래와 범위 미확정 때문에 조건부 결과입니다.')
+            if z.empty:st.info('선택한 거래처/상품에 추정 가능한 매입분이 없습니다.')
+            else:
+                curve=[]
+                for t in DAYS:
+                    eligible=z.loc[z[f'{t}일판매량'].notna()];den=eligible['매입수량'].sum();curve.append({'경과일':t,'추정 판매율':ratio(eligible[f'{t}일판매량'].sum(),den),'대상 매입수량':den})
+                q=pd.DataFrame(curve);st.altair_chart(alt.Chart(q).mark_line(point=True,color=BLUE).encode(x=alt.X('경과일:O',title='매입 후 경과일'),y=alt.Y('추정 판매율:Q',scale=alt.Scale(domain=[0,100]),title='%'),tooltip=['경과일',alt.Tooltip('추정 판매율:Q',format='.1f'),'대상 매입수량']).properties(height=240),use_container_width=True);st.caption('경과일별 관측 가능 매입분이 달라 비율이 단조 증가하지 않을 수 있습니다.');show(q,'supplier_fifo_curve')
+                h=cohort_table(z);hm=h.melt(id_vars='매입월',value_vars=[f'{t}일(%)' for t in DAYS],var_name='경과기간',value_name='판매율');st.markdown('**매입월별 추정 판매율**');st.altair_chart(alt.Chart(hm).mark_rect().encode(x=alt.X('경과기간:O',sort=[f'{t}일(%)' for t in DAYS],title=None),y=alt.Y('매입월:O',title=None),color=alt.Color('판매율:Q',scale=alt.Scale(scheme='blues',domain=[0,100]),title='%'),tooltip=['매입월','경과기간',alt.Tooltip('판매율:Q',format='.1f')]).properties(height=max(150,24*len(h))),use_container_width=True);show(h,'supplier_fifo_cohort');show(z,'supplier_fifo_lots')
+
+elif menu in ['종합현황','거래처별 분석','상품별 분석','매장별 분석']:
     a,b=choose_period();pp=tx(p,a,b);ss=external(tx(s,a,b));fl,fr=st.columns(2);cat=fl.selectbox('대분류',['전체']+sorted(set(m.get('대분류',[]))-{'' ,'전체'}));subopts=sorted(set(subfilter(m,'대분류',cat).get('소분류',[]))-{'' ,'전체'});sub=fr.selectbox('소분류',['전체']+subopts)
     def cf(x):return subfilter(subfilter(x,'대분류',cat),'소분류',sub)
     pp,ss=cf(pp),cf(ss);st.caption('공급가액(VAT 제외) · 정상 매출은 내부 반출 제외 · 조달은 내부 입고 포함')
