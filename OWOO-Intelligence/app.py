@@ -63,7 +63,7 @@ hr { border-color:#E1E7EF; }
   [data-testid="stVegaLiteChart"] { padding:.35rem; }
 }
 </style>''',unsafe_allow_html=True)
-st.sidebar.markdown('''<div class="ow-brand"><div class="ow-brand-mark">OW</div><div><div class="ow-brand-name">OWOO Intelligence</div><div class="ow-brand-sub">THEME TEAM / V1.1</div></div></div>''',unsafe_allow_html=True)
+st.sidebar.markdown('''<div class="ow-brand"><div class="ow-brand-mark">OW</div><div><div class="ow-brand-name">OWOO Intelligence</div><div class="ow-brand-sub">THEME TEAM / V1.1.1</div></div></div>''',unsafe_allow_html=True)
 section=st.sidebar.radio('업무 영역',list(NAVIGATION),key='nav_section')
 menu=st.sidebar.radio('분석 메뉴',NAVIGATION[section],key='nav_'+section)
 root=Path(os.environ.get('OWOO_DATA_DIR',str(ROOT/'data'))).expanduser().resolve()
@@ -76,9 +76,13 @@ except Exception:
 revision=(str(root),sig,json.dumps(config,ensure_ascii=False,sort_keys=True))
 # One shared, read-only dataset per revision. Page code must never mutate this object.
 @st.cache_resource(show_spinner=False,max_entries=1)
-def cached(path,files,config_json,_progress=None):
+def cached(path,files,config_json):
+    # No Streamlit UI or external DeltaGenerator inside the shared cache.
+    # Cached UI messages may be replayed on subsequent script runs.
     started=time.monotonic();logging.info('OWOO data preparation started: %d files',len(files))
-    result=prepare(path,json.loads(config_json),progress=_progress)
+    def log_progress(value,label):
+        logging.info('OWOO data preparation %.0f%%: %s',value*100,label)
+    result=prepare(path,json.loads(config_json),progress=log_progress)
     logging.info('OWOO data preparation complete: %.1fs',time.monotonic()-started)
     return result
 @st.cache_data(show_spinner=False,max_entries=3)
@@ -98,14 +102,15 @@ if st.sidebar.button('데이터 다시 읽기',use_container_width=True):
     st.rerun()
 st.sidebar.caption('원본 읽기 전용 · 내부 조달/반출 분리')
 if not sig:st.warning('data 폴더에 원본 파일을 넣어주세요.');st.code('\n'.join(f'data/{x}/' for x in FOLDERS.values()));st.stop()
-loading=st.empty()
 try:
-    progress=loading.progress(0.0,text='분석 데이터 준비 중…')
-    d=cached(*revision,_progress=lambda value,label:progress.progress(value,text=label))
-except Exception:
-    logging.exception('OWOO data engine failed');st.error('데이터 엔진 오류입니다. 관리자에게 실행 로그를 전달하고 원본 파일과 설정을 확인해 주세요.');st.stop()
-finally:
-    loading.empty()
+    # The spinner belongs only to the current script run, not the data cache.
+    with st.spinner('분석 데이터 준비 중…'):
+        d=cached(*revision)
+except Exception as exc:
+    logging.exception('OWOO data engine failed')
+    st.error('데이터 엔진 오류입니다. 데이터 다시 읽기를 시도하고, 문제가 지속되면 관리자에게 실행 로그를 전달해 주세요.')
+    st.caption(f'오류 유형: {type(exc).__name__} · 상세 내용은 서버 로그에 기록됩니다.')
+    st.stop()
 issues=d['issues'];manifest=d['manifest'];p=d['purchase'];s=d['sales'];stock=d['stock'];m=d['master']
 with st.sidebar.expander('데이터 기준 및 상태',expanded=False):
     for label,frame,col in [('매입',p,'거래일'),('판매',s,'거래일'),('재고',stock,'기준일')]:
@@ -501,5 +506,5 @@ elif menu=='데이터 품질':
 else:
     st.subheader('현재 설정 (읽기 전용)');st.json(config);st.caption('config/settings.json을 수정하면 다음 실행 시 반영됩니다.')
     st.subheader('인식 창고');st.dataframe(pd.DataFrame({'창고명':d['warehouses']}),hide_index=True)
-    st.subheader('운영 안내');st.write('V1.1 · 밝은 디자인 / 기존 분석 기능 유지 / 운영 검증')
+    st.subheader('운영 안내');st.write('V1.1.1 · 밝은 디자인 / 데이터 캐시 안정화 / 운영 검증')
     st.warning('실시간 발주, 실제 로트 추적, 확정 원가 및 자체 로그인은 제공하지 않습니다. Streamlit 비공개 앱 및 승인된 계정으로 접근을 제한하세요. AI 예측은 검토용입니다.')
