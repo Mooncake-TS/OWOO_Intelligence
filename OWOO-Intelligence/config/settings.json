@@ -1,0 +1,10 @@
+{
+  "internal_partners": ["영우 총판", "영우_총판", "영우 온라인", "영우_온라인"],
+  "warehouse_aliases": {},
+  "excluded_warehouses": [],
+  "warehouse_scope_confirmed": false,
+  "hq_warehouse": "본사창고(천안)",
+  "snapshot_timing_confirmed": false,
+  "cost_review_ratio": 0.5,
+  "visitor_mapping": {}
+}
