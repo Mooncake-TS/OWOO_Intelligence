@@ -1,0 +1,1 @@
+"""Lightweight sales forecasting models."""

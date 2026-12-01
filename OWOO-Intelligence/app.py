@@ -22,13 +22,13 @@ st.markdown('''<style>
 [data-testid="stDataFrame"], [data-testid="stVegaLiteChart"]{background:#fff;border-radius:2px}
 h1,h2,h3{color:#173653} .stCaption{color:#687b90}
 </style>''',unsafe_allow_html=True)
-st.sidebar.title('OWOO Intelligence');st.sidebar.caption('THEME TEAM  /  V0.4')
+st.sidebar.title('OWOO Intelligence');st.sidebar.caption('THEME TEAM  /  V0.5')
 root=Path(os.environ.get('OWOO_DATA_DIR',str(ROOT/'data'))).expanduser().resolve();config=settings();sig=signature(root)
 @st.cache_data(show_spinner=False,max_entries=1)
 def cached(path,files,config_json):
     return prepare(path,json.loads(config_json))
 if st.sidebar.button('데이터 다시 읽기',use_container_width=True):cached.clear();st.rerun()
-menu=st.sidebar.radio('분석 메뉴',['종합현황','거래처별 분석','상품별 분석','매장별 분석','재고 건전성','매입 후 판매율','창고이동 분석','부족상품·긴급발주','재고 재배치','매입 적절성 검토','재고수불 검증','데이터 품질','설정 및 개발계획'])
+menu=st.sidebar.radio('분석 메뉴',['종합현황','거래처별 분석','상품별 분석','매장별 분석','재고 건전성','매입 후 판매율','창고이동 분석','부족상품·긴급발주','재고 재배치','매입 적절성 검토','AI 매출예측·사업계획','재고수불 검증','데이터 품질','설정 및 개발계획'])
 st.sidebar.caption('원본 읽기 전용 · 내부 조달/반출 분리')
 st.title(menu)
 if not sig:st.warning('data 폴더에 원본 파일을 넣어주세요.');st.code('\n'.join(f'data/{x}/' for x in FOLDERS.values()));st.stop()
@@ -314,6 +314,73 @@ elif menu=='매입 적절성 검토':
     if status:z=z[z['평가'].isin(status)]
     st.caption('과다: 조건부 최대 판매율이 기준 이하이며 잔량 존재. 과소: 기말 0 및 정상 판매 존재(품절 확정 아님). 그 외에는 적정 발주로 확정하지 않습니다.')
     show(z.sort_values('조달',ascending=False),'purchase_review')
+elif menu=='AI 매출예측·사업계획':
+    from models.forecast import daily_sales,full_months,business_plan,scenario,allocate,visitor_plan,MODELS
+    st.caption('정상 외부 매출 · 공급가액(VAT 제외) · 일별 LSTM + 계절성 비교 · 실제 사업계획 확정값 아님')
+    if s.empty or 'sales' in d['blocked']:st.error('판매자료 미등록 또는 중복기간 오류: 예측을 실행할 수 없습니다.');st.stop()
+    allow=st.checkbox('금액 누락 행을 제외한 확보 실적으로 잠정 예측',value=True,help='해제하면 공급가액 누락 행이 있는 날짜를 학습 및 완전 월에서 제외합니다. 누락 금액은 0으로 대체하지 않습니다.')
+    series=daily_sales(s,manifest,False,allow);hm=full_months(series);known=hm.dropna()
+    if known.empty:st.warning('조건을 만족하는 완전 월이 없습니다. 데이터 품질을 확인하거나 잠정 예측을 선택하세요.');st.stop()
+    cols=st.columns(2);cut=cols[0].selectbox('학습 기준일 (완료 월말)',list(reversed([m.end_time.normalize() for m in known.index])),format_func=lambda q:str(q.date()))
+    years=[cut.year+1,cut.year];year=cols[1].selectbox('계획 연도',years)
+    miss=external(s);miss=miss[miss['거래일'].le(cut)];missn=int(miss['공급가액'].isna().sum())
+    if missn:st.warning(f'학습 기준일까지 정상 판매 공급가액 미확정 {missn:,}행. '+('확보 금액만 합산한 잠정 실적으로 학습합니다.' if allow else '해당 날짜는 학습 및 완전 월에서 제외합니다.'))
+    @st.cache_data(show_spinner=False,max_entries=3)
+    def forecast_cached(series,year,cut):return business_plan(series,year,cut)
+    with st.spinner('일별 LSTM 학습 및 시간순 검증 중…'):plan,bt,scores,meta,hist=forecast_cached(series,year,cut)
+    if plan.empty:st.warning('예측 가능 자료가 없습니다.');st.stop()
+    st.subheader('01. 예측 모형 검증')
+    c=st.columns(3);c[0].metric('자동 선정 모형',meta['선택모형']);c[1].metric('LSTM 학습 표본',n(meta['LSTM 학습표본']));c[2].metric('학습 기준일',meta['학습기준일'])
+    st.caption('일별 전년 동기 14일 매출 시퀀스와 달력 변수를 사용하는 소형 NumPy LSTM. 최근 최대 6개월의 순차적 1개월 앞 예측 WAPE를 비교합니다. 연간 예측 정확도를 보장하지 않으며 성수기 관측은 약 2회입니다.')
+    if not scores.empty:
+        st.altair_chart(alt.Chart(scores).mark_bar(color=BLUE).encode(y=alt.Y('모형:N',sort='x',title=None),x=alt.X('WAPE(%):Q',title='WAPE (%) · 낮을수록 우수'),tooltip=['모형','검증월',alt.Tooltip('WAPE(%):Q',format='.2f'),alt.Tooltip('편향(%):Q',format='.2f')]).properties(height=150),use_container_width=True);show(scores,'forecast_scores')
+    else:st.info('전년 동월 비교 가능한 검증기간이 부족합니다.')
+    with st.expander('검증 월별 실제 및 예측 상세'):
+        show(bt,'forecast_backtest')
+    choice=st.selectbox('사업계획 기준 모형',['자동 선정']+MODELS)
+    if choice!='자동 선정':
+        plan=plan.copy();future=plan['실적'].isna() & plan[choice].notna();plan.loc[future,'기준전망']=plan.loc[future,choice];plan.loc[future,'적용모형']=choice;other=plan['실적'].isna() & plan[choice].isna() & plan['기준전망'].notna();plan.loc[other,'적용모형']=plan.loc[other,'적용모형']+' (선택모형 미산출 대체)'
+    st.subheader('02. 경제환경 및 입장객 시나리오')
+    st.caption('기준 모형 대비 추가 변화율입니다. 과거에 이미 반영된 성장과 중복 적용하지 않도록 기본값은 0. GDP·물가의 미래 전망은 직접 입력하며 외부 데이터 자동 수집이나 인과계수 학습은 하지 않습니다.')
+    a,b,c=st.columns(3);visitor=a.number_input('입장객 추가 변화율 (%)',-80.,100.,0.,step=1.);spend=b.number_input('1인당 매출 추가 변화율 (%)',-80.,100.,0.,step=1.);spread=c.number_input('낙관·보수 전망 폭 (%)',0.,80.,5.,step=1.)
+    with st.expander('경제 변수 민감도 (선택 가정)'):
+        a,b,c,e=st.columns(4);gdp=a.number_input('GDP 기준 대비 변화 (%p)',-20.,20.,0.,step=.1);gb=b.number_input('GDP 민감도',-5.,5.,0.,step=.1);cpi=c.number_input('물가 기준 대비 변화 (%p)',-20.,20.,0.,step=.1);cb=e.number_input('물가 민감도',-5.,5.,0.,step=.1)
+        st.caption('1인당 매출 추가 변화 = 직접 입력 변화율 + GDP 변화×민감도 + 물가 변화×민감도. 민감도는 사용자 가정이며 학습 결과가 아닙니다.')
+    q=scenario(plan,visitor,spend,gdp,cpi,gb,cb,spread)
+    def annual(col):return q[col].sum(min_count=12)
+    c=st.columns(4);c[0].metric('보수적 연간 전망',money(annual('보수적')));c[1].metric('기준 연간 전망',money(annual('기준')));c[2].metric('낙관적 연간 전망',money(annual('낙관적')));c[3].metric('실적 확정 월',f"{q['실적'].notna().sum()}/12")
+    if q['기준'].isna().any():st.warning('예측 불가 월이 존재하여 연간 합계는 표시하지 않습니다. 누락 월을 0으로 보지 않습니다.')
+    st.caption('시나리오 범위는 사용자가 정한 변화 폭이며 통계적 신뢰구간이 아닙니다. 확인된 과거 실적은 시나리오로 변경하지 않습니다.')
+    st.subheader('03. 월별 매출계획 및 Rolling Forecast')
+    z=q.melt(id_vars='월',value_vars=['실적','기준','보수적','낙관적'],var_name='구분',value_name='금액');z['억원']=z['금액']/1e8
+    st.altair_chart(alt.Chart(z).mark_line(point=True).encode(x=alt.X('월:O',title=None,axis=alt.Axis(labelAngle=-40)),y=alt.Y('억원:Q',title='억원'),color=alt.Color('구분:N',scale=alt.Scale(domain=['실적','기준','보수적','낙관적'],range=[NAVY,BLUE,'#b5c5d7','#72a4bd'])),tooltip=['월','구분',alt.Tooltip('억원:Q',format='.2f')]).properties(height=280),use_container_width=True)
+    target=st.number_input('최초 연간 사업계획 목표 (억원, 0=미설정)',min_value=0.,value=0.,step=1.)
+    if target>0 and pd.notna(annual('기준')):st.metric('예상 연간 목표 달성률',f"{annual('기준')/1e8/target*100:.1f}%")
+    show(q,'annual_sales_forecast');st.caption('기준일/계획연도를 변경하면 완료 월 실적 + 이후 전망으로 재계산합니다. 2년 전 동월 사용 여부는 참조월로 표시합니다. 최초 목표와 전망은 파일로 저장해 보존하세요. 서버 영구 저장은 하지 않습니다.')
+    st.subheader('04. 매장별·상품군별 계획 배분')
+    field=st.radio('배분 기준',['창고명','대분류'],horizontal=True);split=allocate(q,s,field)
+    if not split.empty:
+        vals=split.groupby(field,as_index=False).agg(공급가액=('매출',lambda x:x.sum(min_count=1)),예상수량=('판매수량',lambda x:x.sum(min_count=1))).sort_values('공급가액',ascending=False);bar(vals,field);show(vals,'forecast_allocation_summary');show(split,'forecast_allocation_detail')
+        st.caption('각 월의 참조월 양수 순매출 구성비로 회사 전망을 배분합니다. 매장별 독립 LSTM이 아니며 신규·폐점 매장 및 품절 효과는 별도 검토가 필요합니다. 예상 수량은 참조월 금액·수량 확인 행의 평균단가를 활용한 참고치입니다.')
+        if field=='대분류':
+            st.markdown('**상품군 조달계획 시뮬레이션**');cat=st.selectbox('상품군',sorted(split[field].unique()));future=split[(split[field].eq(cat)) & split['구분'].eq('배분 전망')];expected=future['판매수량'].sum(min_count=1)
+            missing_months=set(q.loc[q['실적'].isna(),'월'])-set(future['월']);st.caption('미래 판매수량 배분을 사용합니다. 최신 재고가 계획 시작일과 일치하지 않아 실제 이월재고를 자동 차감하지 않습니다.')
+            a,b,c=st.columns(3);opening=a.number_input('계획 시작 가용재고 (가정)',min_value=0,step=100);ending=b.number_input('목표 기말재고 (가정)',min_value=0,step=100);unit=c.number_input('예상 조달단가 (원, 가정)',min_value=0,step=100)
+            if pd.notna(expected) and not missing_months and future['판매수량'].notna().all():
+                need=max(0,int(np.ceil(expected+ending-opening)));a,b,c=st.columns(3);a.metric('예상 미래 판매수량',n(expected));b.metric('신규 조달 검토량',n(need));c.metric('조달예산 참고값',money(need*unit) if unit>0 else '미설정')
+            else:st.info('해당 상품군의 일부 미래 월 수량 근거가 없어 연간 조달량을 산출하지 않습니다.')
+    else:st.info('배분 가능한 전망 자료가 없습니다.')
+    st.subheader('05. 입장객 기반 매장 매출예측')
+    v=d['visitors'];st.caption('시설명과 실제 판매 창고를 직접 확인한 뒤 선택합니다. 별도 매장 예측 결과이며 위 전사 전망에 더하지 않습니다.')
+    if not v.empty:
+        facility=st.selectbox('입장객 시설',sorted(v['시설명'].unique()));wh=st.multiselect('동일 시설의 판매 창고',sorted(set(s['창고명'])-{''}),default=[w for w in config.get('visitor_mapping',{}).get(facility,[]) if w in set(s['창고명'])] if isinstance(config.get('visitor_mapping',{}).get(facility,[]),list) else [])
+        vv=v[v['시설명'].eq(facility)].copy();vv=vv[~vv.duplicated('월',False)];vv=vv[vv['월'].dt.to_period('M').dt.end_time.dt.normalize().le(cut)];vs=vv.set_index(vv['월'].dt.to_period('M'))['입장객수'];pairs=[(val,vs.get(m-12,np.nan)) for m,val in vs.items() if pd.notna(val) and val>0 and pd.notna(vs.get(m-12,np.nan)) and vs[m-12]>0 and m.year==cut.year];growth=(sum(a for a,b in pairs)/sum(b for a,b in pairs)-1)*100 if pairs else np.nan
+        st.caption(f'비교 가능한 실제 입장객 {len(pairs)}개월 · 전년 대비 {growth:+.1f}%' if pd.notna(growth) else '비교 가능한 전년 동월 입장객 부족')
+        if wh:
+            a,b=st.columns(2);vg=a.number_input('입장객 예상 변화율 (%)',-80.,200.,0.,step=1.,key='vp_vg');usegrowth=a.checkbox('위 실제 입장객 변화율을 가정으로 적용',value=False,disabled=pd.isna(growth));sg=b.number_input('1인당 매출 예상 변화율 (%)',-80.,200.,0.,step=1.,key='vp_sg');vg=float(growth) if usegrowth and pd.notna(growth) else vg
+            vp=visitor_plan(v,s,manifest,facility,wh,year,vg,sg,False,allow,cut);st.metric('시설 연간 매출 전망',money(vp['매출 전망'].sum(min_count=12)));show(vp,'visitor_forecast');st.caption('기준 입장객수 × 기준 1인당 정상 매출에 각각 변화율을 적용. 입장객 0/공란 또는 자료 미확정 월은 미산출합니다.')
+        else:st.info('실제 대응 창고를 선택하면 전망을 계산합니다.')
+    else:st.info('입장객 자료가 없습니다.')
 elif menu=='재고수불 검증':
     st.warning('잠정 계산입니다. 기초 기준일 당일 제외·기말 당일 포함 가정, HQ 매입 가정, 폐기 창고 미확인, 이관과 이동의 중복 가능성 및 미연결 거래가 존재합니다. 발주 확정에 사용하지 마세요.')
     exclude=st.multiselect('잠정 계산에서 제외할 창고',d['warehouses'],default=[x for x in config['excluded_warehouses'] if x in d['warehouses']]);cfg={**config,'excluded_warehouses':exclude}
@@ -341,5 +408,5 @@ elif menu=='데이터 품질':
 else:
     st.subheader('현재 설정 (읽기 전용)');st.json(config);st.caption('config/settings.json을 수정하면 다음 실행 시 반영됩니다.')
     st.subheader('인식 창고');st.dataframe(pd.DataFrame({'창고명':d['warehouses']}),hide_index=True)
-    st.subheader('개발 계획');st.write('V0.4 부족상품·조건부 발주·재배치·매입 적절성 → V0.5 LSTM/사업계획 → V1.0 권한 및 배포')
-    st.warning('V0.4에는 실시간 발주, 실제 로트 추적, 원가 확정, AI 예측 및 접근 권한 인증이 아직 없습니다. 비공개 앱에서 검증 후 사용하세요.')
+    st.subheader('개발 계획');st.write('V0.5 LSTM/사업계획 → V1.0 권한 및 배포')
+    st.warning('V0.5에는 실시간 발주, 실제 로트 추적, 원가 확정 및 자체 접근 권한 인증이 아직 없습니다. AI 예측은 검토용입니다. 비공개 앱에서 검증 후 사용하세요.')
