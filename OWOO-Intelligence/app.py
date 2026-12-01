@@ -63,9 +63,9 @@ hr { border-color:#E1E7EF; }
   [data-testid="stVegaLiteChart"] { padding:.35rem; }
 }
 </style>''',unsafe_allow_html=True)
-st.sidebar.markdown('''<div class="ow-brand"><div class="ow-brand-mark">OW</div><div><div class="ow-brand-name">OWOO Intelligence</div><div class="ow-brand-sub">THEME TEAM / V1.3</div></div></div>''',unsafe_allow_html=True)
-section='재고 분석'
-menu=st.sidebar.radio('분석 메뉴',['재고율 분석'],key='nav_inventory_v12')
+st.sidebar.markdown('''<div class="ow-brand"><div class="ow-brand-mark">OW</div><div><div class="ow-brand-name">OWOO Intelligence</div><div class="ow-brand-sub">THEME TEAM / V1.4</div></div></div>''',unsafe_allow_html=True)
+section='거래처 흐름 분석'
+menu=st.sidebar.radio('분석 메뉴',['거래처 흐름 분석'],key='nav_inventory_v14')
 root=Path(os.environ.get('OWOO_DATA_DIR',str(ROOT/'data'))).expanduser().resolve()
 st.markdown(f'<div class="ow-kicker">OWOO / {section}</div>',unsafe_allow_html=True)
 st.title(menu)
@@ -205,7 +205,7 @@ def choose_period():
     else:c[2].caption(f'조회기간: {a} ~ {b}')
     return a,b
 
-if menu=='재고율 분석':
+if menu=='거래처 흐름 분석':
     from core.flow_view import render
     render(d,config,revision,flow_cached)
 
