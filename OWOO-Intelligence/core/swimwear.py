@@ -1,6 +1,7 @@
 """Read-only swimwear reporting from prepared sales and product master."""
 import numpy as np
 import pandas as pd
+from .sales_policy import display_sales
 from .analytics import coverage
 from .loader import clean, namekey, partnerkey
 from .flow_insights import display_name
@@ -98,7 +99,7 @@ def build_swimwear(d,cfg,a,b,stores=None):
     if a>b:raise ValueError('조회기간 역전')
     manifest=d['manifest']; blocked='sales' in d['blocked']; options=store_options(d,cfg)
     stores=options if stores is None else list(stores)
-    s=d['sales']
+    s=display_sales(d['sales'])
     cols=['거래일','매장','구분','모델','상품',*FIELDS]
     unresolved=0; excluded_rows=0
     if s.empty:

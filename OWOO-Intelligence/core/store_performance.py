@@ -1,6 +1,7 @@
 """Read-only retail reporting; visitor efficiency on matched full-month scopes."""
 import numpy as np
 import pandas as pd
+from .sales_policy import display_sales
 from .analytics import coverage
 from .loader import clean, namekey
 from .swimwear import store_name, store_options
@@ -76,7 +77,7 @@ def build_store_performance(d,cfg,a,b,stores=None,exclude_candy=True,visitor_map
     if a>b:raise ValueError('조회기간 역전')
     pa,pb=a-pd.DateOffset(years=1),b-pd.DateOffset(years=1)
     options=store_options(d,cfg);stores=list(dict.fromkeys(options if stores is None else stores));stores=[s for s in stores if s in options]
-    m=d['master'];s=d['sales'];mf=d['manifest'];blocked='sales' in d['blocked']
+    m=d['master'];s=display_sales(d['sales']);mf=d['manifest'];blocked='sales' in d['blocked']
     v=d['visitors']; mapping=mapping_options(d,cfg,options) if visitor_map is None else dict(visitor_map)
     # Reject a repeated facility rather than counting the same visitors twice.
     allowed=set(v['시설명']) if not v.empty else set();mapping={k:f for k,f in mapping.items() if k in stores and f in allowed and list(mapping.values()).count(f)==1}
@@ -84,7 +85,7 @@ def build_store_performance(d,cfg,a,b,stores=None,exclude_candy=True,visitor_map
     v=v.loc[~v.duplicated(['시설명','월'],False)] if not v.empty else v
     vv=v.set_index(['시설명','월'])['입장객수'] if not v.empty else pd.Series(dtype=float)
     x=s.loc[~s['내부거래']].copy();x['매장']=x['창고명'].map(store_name);x=x.loc[x['매장'].isin(stores)].copy()
-    x['대분류']=x['대분류'].map(clean).replace('','미분류');x['모델']=x['모델번호'].map(clean)
+    x['대분류']=x['대분류'].map(clean).replace('','미분류');x.loc[x['소분류'].map(namekey).eq('자판기'),'대분류']='자판기';x['모델']=x['모델번호'].map(clean)
     x.loc[x['모델'].eq(''),'모델']=x.loc[x['모델'].eq(''),'연결품목코드'].map(clean)
     candy=x['연결품목코드'].isin(candy_codes(m)|EDIBLE_CANDY)|x['소분류'].map(namekey).eq('사탕')|x.get('품목명',pd.Series('',index=x.index)).map(namekey).isin(EDIBLE_NAMES)
     x['수량대응매출']=x['공급가액']
@@ -109,7 +110,7 @@ def build_store_performance(d,cfg,a,b,stores=None,exclude_candy=True,visitor_map
     cols=['매장','월','전년월','매출','전년매출','판매수량','전년판매수량','입장객','전년입장객','효율가능','전년효율가능','1인당 매출','전년1인당 매출','금액누락','전년금액누락','상태']
     monthly=pd.DataFrame(rows,columns=cols);monthly['효율가능']=monthly['효율가능'].astype(bool);monthly['전년효율가능']=monthly['전년효율가능'].astype(bool)
     # Canonical product name, not arbitrary first sold size; distinct categories remain separate.
-    master=m.drop_duplicates('품목코드',keep=False).copy();master['모델']=master['모델번호'].map(clean);master.loc[master['모델'].eq(''),'모델']=master.loc[master['모델'].eq(''),'품목코드'].map(clean);master['대분류']=master['대분류'].map(clean).replace('','미분류');master['상품']=[display_name(n,z) for n,z in zip(master['품목명'],master['SIZE'])]
+    master=m.drop_duplicates('품목코드',keep=False).copy();master['모델']=master['모델번호'].map(clean);master.loc[master['모델'].eq(''),'모델']=master.loc[master['모델'].eq(''),'품목코드'].map(clean);master['대분류']=master['대분류'].map(clean).replace('','미분류');master.loc[master['소분류'].map(namekey).eq('자판기'),'대분류']='자판기';master['상품']=[display_name(n,z) for n,z in zip(master['품목명'],master['SIZE'])]
     names=master.groupby(['대분류','모델'])['상품'].agg(lambda z:z.value_counts().index[0]).reset_index();names['상품']=names['상품'].where(names['상품'].ne(''),names['모델']);du=names['상품'].duplicated(False);names.loc[du,'상품']=names.loc[du,'상품']+' ('+names.loc[du,'모델']+')'
     def products(q):
         out=aggregate(q.loc[q['모델'].ne('')],['대분류','모델']);out=out.merge(names,on=['대분류','모델'],how='left',validate='many_to_one');out['상품']=out['상품'].fillna(out['모델']);return out
@@ -127,4 +128,4 @@ def build_store_performance(d,cfg,a,b,stores=None,exclude_candy=True,visitor_map
         missing={f:int(c[f].isna().sum()) for f in FIELDS};pmissing={f:int(p[f].isna().sum()) for f in FIELDS}
         detail[store]={'total':ct,'prior':pt,'monthly':sm,'efficiency':ef,'categories':categories(c,p),'products':products(c),'missing':missing,'prior_missing':pmissing,'rows':len(c),'prior_rows':len(p),'yoy':yoy}
         rank.append({'매장':store,**ct,'전년매출':pt['공급가액'],'매출증감률':yoy,'매출증감':ct['공급가액']-pt['공급가액'] if comparable else np.nan,'기록수':len(c),'전년기록수':len(p),'금액누락':missing['공급가액'],'전년금액누락':pmissing['공급가액'],'시설':mapping.get(store,''),**ef})
-    return {'total':stats(current,complete),'prior':stats(prior,prior_complete),'monthly':monthly,'stores':pd.DataFrame(rank),'detail':detail,'categories':categories(current,prior),'products':products(current),'efficiency':efficiency(monthly),'mapping':mapping,'options':options,'complete':complete,'prior_complete':prior_complete,'strict':strict,'prior_period':(pa,pb),'missing':{f:int(current[f].isna().sum()) for f in FIELDS},'prior_missing':{f:int(prior[f].isna().sum()) for f in FIELDS},'candy_qty':s.loc[current.index.intersection(x.index[candy]),'수량'].sum(min_count=1) if len(current.index.intersection(x.index[candy])) else 0.,'unranked':int(current['모델'].eq('').sum()),'unclassified':int(current['대분류'].eq('미분류').sum())}
+    return {'vending':current.loc[current.get('매출구분',pd.Series('',index=current.index)).eq('자판기 간주매출'),'공급가액'].sum(min_count=1) if '매출구분' in current else None,'total':stats(current,complete),'prior':stats(prior,prior_complete),'monthly':monthly,'stores':pd.DataFrame(rank),'detail':detail,'categories':categories(current,prior),'products':products(current),'efficiency':efficiency(monthly),'mapping':mapping,'options':options,'complete':complete,'prior_complete':prior_complete,'strict':strict,'prior_period':(pa,pb),'missing':{f:int(current[f].isna().sum()) for f in FIELDS},'prior_missing':{f:int(prior[f].isna().sum()) for f in FIELDS},'candy_qty':s.loc[current.index.intersection(x.index[candy]),'수량'].sum(min_count=1) if len(current.index.intersection(x.index[candy])) else 0.,'unranked':int(current['모델'].eq('').sum()),'unclassified':int(current['대분류'].eq('미분류').sum())}

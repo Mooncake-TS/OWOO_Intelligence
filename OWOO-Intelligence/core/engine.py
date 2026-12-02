@@ -70,6 +70,8 @@ def prepare(root,cfg,progress=None):
     if not d['visitors'].empty:
         v=d['visitors'];du=v.duplicated(['월','시설명'],False)
         if du.any():issue(issues,'visitors','','입장객 중복','월/시설 중복 행은 임의 합산 금지',int(du.sum()))
+    from .sales_policy import apply_sales_policy
+    d=apply_sales_policy(d,cfg,issues)
     d['issues']=pd.DataFrame(issues,columns=['자료','파일','유형','내용','건수','상태'])
     if progress:progress(1.0,'자료 검증 완료')
     return d

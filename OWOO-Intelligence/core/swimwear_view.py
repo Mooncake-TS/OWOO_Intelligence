@@ -134,7 +134,7 @@ def render(d,cfg,revision,cached_swimwear):
         st.caption('외부 정상 판매 기준 · 본사/내부 반출 및 설정상 제외창고 제외 · 영종도 수피 공백 표기, 인스파이어 스플래쉬/스플래시 표기 통합 · 영종도 수피와 스플래시베이는 별도 집계. 실제 영업 매장 범위는 확인 필요.')
     if len(dr)!=2 or not stores:st.info('조회기간과 매장 범위를 선택하세요.');return
     with st.spinner('수영복 판매현황 계산 중…'):r=cached_swimwear(revision,str(dr[0]),str(dr[1]),tuple(stores),d,cfg)
-    st.caption(f'{dr[0]} ~ {dr[1]} · 판매창고 {len(stores)}개 선택 · 수영복 대분류 · 공급가액(VAT 제외) · 반품 차감')
+    st.caption(f'{dr[0]} ~ {dr[1]} · 판매창고 {len(stores)}개 선택 · 수영복 대분류 · 판매금액 VAT 포함 · 반품 차감')
     if not r['complete'] or any(r['missing'].values()) or r['unresolved']:
         st.caption(f'자료 상태: {"일부 기간 누락 · 확보 실적" if not r["complete"] else "조회기간 등록 확인"} · 수량 누락 {r["missing"]["수량"]:,}행 · 금액 누락 {r["missing"]["공급가액"]:,}행 · 대분류 미확정 정상 판매 {r["unresolved"]:,}행(수영복 여부 미확정으로 제외)')
     st.subheader('01. 전체 매장 수영복 판매 Summary')

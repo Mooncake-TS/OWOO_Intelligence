@@ -63,8 +63,8 @@ def flow(r,c,cat):
         if op:parts.append(f'<div style="align-self:center;font-size:24px;color:{MUTED};font-weight:bold">{op}</div>')
     st.markdown('<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:stretch;margin:10px 0">'+''.join(parts)+'</div>',unsafe_allow_html=True)
     tiles([('실제 전산재고',qty(v['전산재고']),date(r['day']),TEAL),('수불 차이',qty(v['수불차이']),'전산재고 − 계산재고',GOLD)])
-    st.caption(f'재고 수불 구간: {date(r["opening"])} 스냅샷 이후 ~ {date(r["day"])}. 조회기간과 다를 수 있음. 기타 반출 = 내부 판매·자가사용·폐기. 전체 원본 창고 범위 가정하에 내부이동 상쇄. 스냅샷은 일 마감으로 가정하며 실제 시각 확인 필요.')
-    if not v['완전']:st.warning('수불 자료 기간 누락으로 계산재고와 차이는 표시하지 않습니다. 매입·판매·반출은 확보 실적입니다.')
+    st.caption(f'재고 수불 구간: {date(r["opening"])} 스냅샷 이후 ~ {date(r["day"])}. 조회기간과 다를 수 있음. 기타 반출 = 내부 판매·자가사용·폐기. 창고 범위와 이동경계에 따라 수불 차이가 발생할 수 있습니다. 스냅샷은 일 마감으로 가정하며 실제 시각 확인 필요.')
+    if not v['완전']:st.warning('수불 자료 기간 누락 또는 스냅샷 창고 범위 변경으로 계산재고와 차이는 표시하지 않습니다. 매입·판매·반출은 확보 실적입니다.')
 
 def monthly(z):
     if z.empty:return
@@ -83,6 +83,7 @@ def scenario(r,c):
     tiles([('기준일 전산재고',qty(c['재고수량']),date(r['day']),TEAL),('향후 예상 수요',qty(c['예상수요']),f'{r["horizon"]}개월 · 전년/올해 동월 판매',BLUE),('목표재고',qty(c['목표재고']),f'안전재고 {r["safety"]}%',PALE),('재고 적정성(참고)',c['참고평가'],f'목표 대비 {fmt(c["재고비율"],"%")} · 검증 {c["평가"]}',COLORS[c['참고평가']])])
     grouped_bars(pd.DataFrame([{'상품군':c['대분류'],'재고수량':c['재고수량'],'예상수요':c['예상수요'],'목표재고':c['목표재고']}]),'상품군',[('재고수량','현재 재고',TEAL),('예상수요','예상 수요',BLUE),('목표재고','목표 재고',PALE)])
     tiles([('목표 초과',qty(c['참고초과']),f'참고 원가 {won(c["참고초과원가"])}',GOLD),('목표 부족',qty(c['참고부족']),'예상 수요 기반 · 발주량 아님',RED),('예상 판매',qty(c['예상판매']),'추가 매입 없는 시나리오',BLUE),('예상 잔량',qty(c['예상잔량']),f'참고 원가 {won(c["예상잔량원가"])}',TEAL)])
+    if c['대분류']=='자판기':st.info('김해롯데만 이동수량 기반 간주매출이며 다른 매장은 ERP 매출입니다. 공통 자판기 품목은 김해 재고와 혼재하므로 재고수불·목표재고 자동 판정은 보류합니다.')
     if c['평가']=='판단 보류':st.warning(f'자동 판정 보류 · 재고 미확인 품목 {int(c["미확인품목"]):,}개 / 재고 이상 품목 {int(c["재고이상품목"]):,}개 / 수요 관측 최소 {int(c["수요관측최소"])}회. 수요 수량 누락·음수 주의: {"있음" if c["수요수치주의"] else "없음"}. 표시된 예상치는 참고 시나리오입니다.')
     st.caption('수요는 공급처를 구분하지 않은 동일 대분류 전체 정상 판매 기준. 과거 동월의 조회기간이 확인된 자료 1~2년 평균. 수량 누락 또는 음수 순수요는 확보 수량 기준(음수는 0) 참고치로만 표시. 품절로 놓친 수요는 미포함. 모든 상품이 대체 가능하다는 상품군 단위 가정이며 모델별 부족·초과가 상쇄될 수 있습니다.')
 
@@ -100,7 +101,7 @@ def render(d,cfg,revision,cache):
     with st.spinner('상품군별 매입 실적과 계절별 수요 계산 중…'):r=cache(revision,str(dr[0]),str(dr[1]),horizon,safety,tolerance,exclude,d,cfg)
     c=r['categories'];m=r['models']
     if c.empty:st.info('선택기간에 분석할 자료가 없습니다.');return
-    st.caption(f'매입·판매: {date(r["a"])} ~ {date(r["b"])} · 재고: {date(r["day"])} · 공급가액(VAT 제외) · 내부 조달 포함, 정상 판매는 내부 반출 제외(본사 외부 판매 포함) · 사탕 제외 시 수량·금액 모두 제외')
+    st.caption(f'매입·판매: {date(r["a"])} ~ {date(r["b"])} · 재고: {date(r["day"])} · 판매금액 VAT 포함 · 매입·재고원가 VAT 제외 · 내부 조달 포함, 정상 판매는 내부 반출 제외(본사 외부 판매 포함) · 사탕 제외 설정 시 수량·금액 모두 제외 · 김해롯데 자판기 간주매출 포함 · 타 매장 ERP 유지')
     if r['day']!=r['b']:st.warning(f'조회 종료일과 전산재고 기준일이 다릅니다. 재고 전망은 {date(r["day"])} 이후를 기준으로 계산하며, 조회기간 판매와 재고를 직접 수불 비교하지 않습니다.')
     if not all(r['complete'].values()) or r['missing_qty'] or r['missing_amount'] or r['unknown_sales']:st.warning(f'확보 자료 기준 잠정 분석 · 거래 수량 누락 {r["missing_qty"]:,}행 / 금액 누락 {r["missing_amount"]:,}행 / 대분류 미확정 판매 {r["unknown_sales"]:,}행. 미등록 월 공란.')
     if not r['scope_confirmed'] or not r['timing_confirmed']:st.caption('창고 범위 및 스냅샷 시각 미확정: 원본 전체 창고 기준의 조건부 검토입니다. 확정 재고수불·매입 지시로 사용하지 마세요.')

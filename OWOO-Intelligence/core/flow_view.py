@@ -134,7 +134,8 @@ def render(d, config, revision, cached_flow):
     spans = manifest.loc[manifest['자료'].isin(['매입현황', '판매현황']) & manifest['상태'].eq('읽음'), ['조회시작', '조회종료']].apply(pd.to_datetime, errors='coerce').dropna()
     dates = pd.concat([dates, spans['조회시작'], spans['조회종료']], ignore_index=True).dropna()
     lo, hi = dates.min().date(), dates.max().date()
-    last_sales = d['sales']['거래일'].max() if not d['sales'].empty else pd.Timestamp(hi)
+    sale_spans=manifest.loc[manifest['자료'].eq('판매현황')&manifest['상태'].eq('읽음'),'조회종료'];last_sales=pd.to_datetime(sale_spans,errors='coerce').max()
+    if pd.isna(last_sales):last_sales=d['sales']['거래일'].max() if not d['sales'].empty else pd.Timestamp(hi)
     end = min(hi, last_sales.date())
     start = max(lo, pd.Timestamp(end.year, 1, 1).date())
 
@@ -153,7 +154,7 @@ def render(d, config, revision, cached_flow):
     avg = r['averages']
     profit = r['profit']
 
-    st.caption(f'조회 종료일까지 거래처에서 매입한 관련 품목 {r["codes"]:,}종 · 정상 판매는 내부 반출 제외 · 금액은 공급가액(VAT 제외) · 재고는 최신 전산 스냅샷 기준')
+    st.caption(f'조회 종료일까지 거래처에서 매입한 관련 품목 {r["codes"]:,}종 · 정상 판매는 내부 반출 제외 · 매출 VAT 포함 · 매입·원가 VAT 제외 · 재고는 최신 전산 스냅샷 기준')
     if not all(r['complete'].values()) or any(r['missing_values'].values()) or r['unlinked']:
         st.warning('일부 조회기간 또는 거래 수치·상품 연결이 불완전합니다. 확보 실적만 표시되며, 일부 값은 잠정치일 수 있습니다.')
     if r['shared']:
@@ -163,6 +164,9 @@ def render(d, config, revision, cached_flow):
         st.info('선택 거래처의 연결 가능한 상품이 없습니다.'); return
     st.subheader('01. 상품과 돈의 흐름')
     hero_flow(r,partner,dr)
+    if r.get('vending',{}).get('codes'):
+        v=r['vending'];st.markdown(f'**김해롯데 자판기 별도 집계** · 간주판매 {qty(v["qty"])} / {won(v["gross"])} · 일반 ERP 판매 {won(v["normal_gross"])}')
+        st.caption('본사→김해롯데 순이동 × 김해 출고단가(VAT 포함). 다른 매장의 ERP 판매는 유지합니다. 자판기 공통 품목은 김해 재고가 혼재하므로 소진 전망에서 보수적으로 제외합니다.')
     st.subheader('02. 재고는 어디에 남아 있나요?')
     stock_distribution(r)
     st.subheader('03. 이 재고를 다 팔려면 얼마나 걸릴까요?')
@@ -182,7 +186,7 @@ def render(d, config, revision, cached_flow):
     st.caption('모델별 색상·사이즈 합산. 상품명은 사이즈 표기를 제거하고, 이름이 중복된 모델에는 모델번호를 표시합니다. 매입 상위 10개 · 판매 및 재고는 관련 상품 실적.')
     with st.expander('본사 출고 이동 및 계산 기준'):
         horizontal_bar(r['moves'],'입고창고명','수량','본사에서 다른 창고로 이동한 수량','#89ABD6','수량',top=None)
-        st.caption('창고 이동은 판매가 아니며 실제 로트 추적과 구분합니다. 금액은 VAT 제외 공급가액. 재고 원가는 해당 거래처의 기준일까지 관측된 정상 양수 매입 가중단가를 SKU별 적용한 참고값. 예상 매출은 재고 기준일까지 관측된 양수 판매 가중단가를 SKU별 적용. 판매원가는 기간 종료일까지의 참고 매입단가를 SKU별 적용합니다. 매입 및 판매는 반품 차감 집계. 부서별 창고 범위 미확정.')
+        st.caption('일반 상품 이동은 판매가 아닙니다. 김해롯데 자판기만 순이동을 간주매출로 산정합니다. 판매금액 VAT 포함, 매입·재고원가·손익 비교 VAT 제외. 재고 원가는 해당 거래처의 기준일까지 관측된 정상 양수 매입 가중단가를 SKU별 적용한 참고값. 예상 매출은 재고 기준일까지 관측된 양수 판매 가중단가를 SKU별 적용. 판매원가는 기간 종료일까지의 참고 매입단가를 SKU별 적용합니다. 매입 및 판매는 반품 차감 집계. 재고는 업로드된 재고 파일의 창고 범위입니다.')
 
 
 def chart_domain(series, vertical=False):
@@ -214,11 +218,12 @@ def hero_flow(r,partner,dr):
     st.markdown(f'<div style="background:white;border:1px solid #E1E7EF;border-radius:12px;overflow:hidden;padding:16px 18px"><div style="font-size:14px;color:#64748B;margin-bottom:12px"><strong style="color:#24354B">{e(partner)}</strong>　{e(dr[0])} ~ {e(dr[1])}　|　기초 참고재고 <strong>{e(qty(t["기초수량"]))}</strong> ({e(opening+partial)})</div><div style="display:flex;flex-wrap:wrap;gap:0;align-items:stretch">{arrow.join(nodes)}</div></div>',unsafe_allow_html=True)
     st.caption('화살표는 업무 흐름을 나타냅니다. 기초재고·기타 반출·재고 기준일 차이 때문에 매입－판매가 전산재고와 반드시 같지는 않습니다. 기초는 시작일 이전/당일 스냅샷의 참고값입니다.')
     st.markdown('**판매로 얻은 이익과 남은 재고의 가치**')
+    st.caption('손익 비교 · 모든 금액 VAT 제외')
     entries=[('판매금액',p['이익산정매출'],BLUE),('판매원가',p['추정판매원가'],PALE),('매출총이익',p['추정실현이익'],'#278D80'),('재고 예상매출',p['재고예상매출'],BLUE),('대응원가',p['예상매출대응원가'],PALE),('재고 예상이익',p['재고예상이익'],'#278D80')]
     z=pd.DataFrame(entries,columns=['항목','금액','색상']);z['라벨']=z['금액'].map(won)
     if z['금액'].notna().any():
         base=alt.Chart(z).encode(y=alt.Y('항목:N',sort=z['항목'].tolist(),title=None,axis=alt.Axis(labelLimit=220)),x=alt.X('금액:Q',title='금액(원)',axis=alt.Axis(format=',.0f'),scale=alt.Scale(domain=chart_domain(z['금액']))),tooltip=['항목',alt.Tooltip('금액:Q',format=',.0f')]);bars=base.mark_bar(cornerRadiusEnd=4).encode(color=alt.Color('색상:N',scale=None,legend=None));pos=base.transform_filter(alt.datum['금액']>=0).mark_text(align='left',dx=5,fontSize=14,fontWeight='bold',color=INK).encode(text='라벨:N');neg=base.transform_filter(alt.datum['금액']<0).mark_text(align='right',dx=-5,fontSize=14,fontWeight='bold',color=INK).encode(text='라벨:N');display_chart((bars+pos+neg).properties(height=265))
-    st.caption(f"판매 이익 계산 가능 수량 {qty(p['판매원가적용수량'])} / {qty(p['판매원가대상수량'])}(절대수량) · 재고 예상이익 계산 가능 {qty(p['재고예상적용수량'])} / {qty(p['재고예상대상수량'])}(양수재고). 그래프의 판매금액은 원가 산정 가능한 판매분만 포함합니다. 원가와 이익은 추정치이며 인건비 등 제외, 미확정 단가·수량은 제외. 재고 예상매출은 가격 유지 및 전량 판매 가정, 확정 수익 아님.")
+    st.caption(f"판매 이익 계산 가능 수량 {qty(p['판매원가적용수량'])} / {qty(p['판매원가대상수량'])}(절대수량) · 재고 예상이익 계산 가능 {qty(p['재고예상적용수량'])} / {qty(p['재고예상대상수량'])}(양수재고). 손익 그래프의 모든 금액은 VAT 제외이며 판매금액은 원가 산정 가능한 판매분만 포함합니다. 원가와 이익은 추정치이며 인건비 등 제외, 미확정 단가·수량은 제외. 재고 예상매출은 가격 유지 및 전량 판매 가정, 확정 수익 아님.")
 
 
 def stock_distribution(r):

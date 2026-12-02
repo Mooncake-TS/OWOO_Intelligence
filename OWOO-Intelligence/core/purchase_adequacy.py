@@ -3,6 +3,7 @@ No supplier/lot attribution, no live inventory or confirmed lost sales.
 """
 import numpy as np
 import pandas as pd
+from .sales_policy import display_field, vending_codes
 from .analytics import coverage
 from .flow_insights import display_name
 from .supplier_inventory import candy_codes
@@ -21,6 +22,7 @@ def review(d,cfg,a,b,horizon=12,safety=10,tolerance=20,exclude=True):
     mf=d['manifest'];blocked=d['blocked'];m=d['master'].copy()
     m=m.loc[~m['품목코드'].duplicated(False)].set_index('품목코드')
     m['대분류']=m['대분류'].fillna('').replace('','미분류')
+    vc=vending_codes(d['master']);m.loc[m.index.isin(vc),'대분류']='자판기'
     m['모델키']=m['모델번호'].fillna('').replace('',np.nan).fillna(pd.Series(m.index,index=m.index))
     m['표시명']=[display_name(n,s) for n,s in zip(m['품목명'],m.get('SIZE',pd.Series('',index=m.index)))]
     names=m.groupby(GROUPS)['표시명'].agg(lambda x: x.value_counts().index[0] if len(x) else '')
@@ -39,7 +41,7 @@ def review(d,cfg,a,b,horizon=12,safety=10,tolerance=20,exclude=True):
         if f.empty:
             for col,typ in [('거래일','datetime64[ns]'),('수량','float64'),('공급가액','float64'),('내부거래','bool')]:
                 if col not in f:f[col]=pd.Series(dtype=typ)
-    p=frames['purchase'];s=frames['sales'];normal=s.loc[~s['내부거래']] if len(s) else s
+    p=frames['purchase'];s=frames['sales'];sf=display_field(s);normal=s.loc[~s['내부거래']] if len(s) else s
     tot=meta(d['stock_totals'],'품목코드');stock=meta(d['stock'],'품목코드')
     for f,field in [(tot,'합계'),(stock,'재고수량')]:
         if f.empty:
@@ -48,6 +50,11 @@ def review(d,cfg,a,b,horizon=12,safety=10,tolerance=20,exclude=True):
     dates=sorted(pd.Timestamp(t) for t in tot.get('기준일',pd.Series(dtype='datetime64[ns]')).dropna().unique()) if 'stock' not in blocked else []
     day=max((t for t in dates if t<=b),default=pd.NaT)
     opening=max((t for t in dates if t<=a),default=pd.NaT)
+    def same_scope(start,end):
+        # Historical exports may cover different stores as facilities open/close.
+        if stock.empty:return False
+        x=stock.loc[stock['기준일'].eq(start),'창고명'];y=stock.loc[stock['기준일'].eq(end),'창고명']
+        return set(x)==set(y) and bool(len(x) and len(y))
     def cut(x,start,end):return x.loc[x['거래일'].between(start,end)] if len(x) else x
     def cov(k,start,end):return start<=end and k not in blocked and coverage(mf,KINDS[k],start,end)
     def agg(x,key,field):return x.groupby(key)[field].sum(min_count=1) if len(x) else pd.Series(dtype=float)
@@ -118,7 +125,7 @@ def review(d,cfg,a,b,horizon=12,safety=10,tolerance=20,exclude=True):
         for f in scope:
             if len(f):idx=idx.union(f.groupby(key).size().index)
         z=pd.DataFrame(index=idx);z.index.names=[key] if isinstance(key,str) else key
-        for f,field,out,ok in [(pp,'수량','매입수량',cov('purchase',a,b)),(pp,'공급가액','매입금액',cov('purchase',a,b)),(ss,'수량','판매수량',cov('sales',a,b)),(ss,'공급가액','판매금액',cov('sales',a,b)),(prior_p,'수량','전년매입수량',cov('purchase',pa,pb)),(prior_s,'수량','전년판매수량',cov('sales',pa,pb)),(now,'합계','재고수량',False),(now,'재고원가','재고원가',False),(now,'미평가수량','미평가수량',False),(op,'합계','기초수량',False)]:addcol(z,f,key,field,out,ok)
+        for f,field,out,ok in [(pp,'수량','매입수량',cov('purchase',a,b)),(pp,'공급가액','매입금액',cov('purchase',a,b)),(ss,'수량','판매수량',cov('sales',a,b)),(ss,sf,'판매금액',cov('sales',a,b)),(prior_p,'수량','전년매입수량',cov('purchase',pa,pb)),(prior_s,'수량','전년판매수량',cov('sales',pa,pb)),(now,'합계','재고수량',False),(now,'재고원가','재고원가',False),(now,'미평가수량','미평가수량',False),(op,'합계','기초수량',False)]:addcol(z,f,key,field,out,ok)
         z['평균매입단가']=z['매입금액']/z['매입수량'].where(z['매입수량'].gt(0))
         # Missing active SKU rows are not silently zero. Activity after snapshot is not used.
         recent_start=day-pd.DateOffset(months=12)+pd.Timedelta(days=1) if pd.notna(day) else a
@@ -127,7 +134,8 @@ def review(d,cfg,a,b,horizon=12,safety=10,tolerance=20,exclude=True):
         z['미확인품목']=missing.groupby(key).size().reindex(z.index).fillna(0).astype(int)
         z['재고이상품목']=now.loc[now['재고이상']].groupby(key).size().reindex(z.index).fillna(0).astype(int)
         forecast(z,key);z['목표재고']=np.ceil(z['예상수요']*(1+safety/100));z['재고비율']=z['재고수량']/z['목표재고'].where(z['목표재고'].gt(0))
-        scenario=z['재고수량'].ge(0)&z['예상수요'].gt(0)
+        cat=z.index if isinstance(key,str) else z.index.get_level_values('대분류')
+        scenario=z['재고수량'].ge(0)&z['예상수요'].gt(0)&(cat!='자판기')
         ok=scenario&z['수요자료완전']&z['재고이상품목'].eq(0)&z['미확인품목'].eq(0)
         # Unknown identity or classification cannot support an automated judgement.
         cat=z.index if isinstance(key,str) else z.index.get_level_values('대분류');ok &= cat!='미분류'
@@ -153,34 +161,35 @@ def review(d,cfg,a,b,horizon=12,safety=10,tolerance=20,exclude=True):
     for q in pd.period_range(a,b,freq='M'):
         start=max(a,q.start_time);end=min(b,q.end_time.normalize());actual=at(end)
         pr=cut(p,start,end);sa=cut(normal,start,end);pc=cov('purchase',start,end);sc=cov('sales',start,end)
-        groups=[(pr,'수량','매입수량',pc),(pr,'공급가액','매입금액',pc),(sa,'수량','판매수량',sc),(sa,'공급가액','판매금액',sc),(actual,'합계','전산재고',None)]
+        groups=[(pr,'수량','매입수량',pc),(pr,'공급가액','매입금액',pc),(sa,'수량','판매수량',sc),(sa,sf,'판매금액',sc),(actual,'합계','전산재고',None)]
         zz=pd.DataFrame(index=pd.Index(allcats,name='대분류'))
         for f,field,label,ok in groups:
             addcol(zz,f,'대분류',field,label,bool(ok))
             if ok is False:zz[label]=np.nan
         zz['계산재고']=np.nan
         anchor=max((t for t in dates if t<end),default=pd.NaT)
-        if pd.notna(anchor) and all(cov(k,anchor+pd.Timedelta(days=1),end) for k in KINDS):
+        if pd.notna(anchor) and all(cov(k,anchor+pd.Timedelta(days=1),end) for k in KINDS) and (end not in dates or same_scope(anchor,end)):
             base=agg(at(anchor),'대분류','합계').reindex(zz.index);delta=pd.Series(0.,index=zz.index);bad=set()
             for k in ('purchase','sales','self_use','disposal'):
                 f=cut(frames[k],anchor+pd.Timedelta(days=1),end);g=agg(f,'대분류','수량');bad.update(f.loc[f['수량'].isna(),'대분류']);delta+=g.reindex(zz.index).fillna(0)*(1 if k=='purchase' else -1)
-            zz['계산재고']=(base+delta).where(~zz.index.isin(bad))
+            zz['계산재고']=(base+delta).where(~zz.index.isin(bad|{'자판기'}))
         zz['월']=str(q);rows.extend(zz.reset_index().to_dict('records'))
     monthly=pd.DataFrame(rows,columns=['대분류','월','매입수량','매입금액','판매수량','판매금액','전산재고','계산재고'])
     # Retrospective flow uses a distinct opening-to-closing interval (EOD assumption).
     flows=[]
     if pd.notna(opening) and pd.notna(day) and opening<day:
-        start=opening+pd.Timedelta(days=1);ok=all(cov(k,start,day) for k in KINDS)
+        start=opening+pd.Timedelta(days=1);ok=all(cov(k,start,day) for k in KINDS) and same_scope(opening,day)
         fs={k:cut(frames[k],start,day) for k in ('purchase','sales','self_use','disposal')};ns=cut(normal,start,day)
         for cat in allcats:
             def v(f,field):
                 f=f.loc[f['대분류'].eq(cat)];return sumv(f[field]) if len(f) else 0.
             z0=op.loc[op['대분류'].eq(cat),'합계'];z1=now.loc[now['대분류'].eq(cat),'합계'];initial=sumv(z0);close=sumv(z1)
             vals={k:v(f,'수량') for k,f in fs.items()};sold=v(ns,'수량');other=vals['sales']-sold+vals['self_use']+vals['disposal'];calc=initial+vals['purchase']-sold-other if ok and not any(f.loc[f['대분류'].eq(cat),'수량'].isna().any() for f in fs.values()) else np.nan
+            if cat=='자판기':calc=np.nan
             flows.append({'대분류':cat,'기초':initial,'매입':vals['purchase'],'판매':sold,'기타반출':other,'계산재고':calc,'전산재고':close,'수불차이':close-calc,'완전':ok})
     # Seasonal timing uses only selected period; share denominator includes signed transactions, no out-of-period extrapolation.
     timing=[]
     for cat in allcats:
         q=pp.loc[pp['대분류'].eq(cat)];y=ss.loc[ss['대분류'].eq(cat)];q=q.loc[q['수량'].gt(0)];pqty=sumv(q['수량']);sqty=sumv(y['수량']);pre=q.loc[q['거래일'].dt.month.le(6),'수량'].sum();peak=y.loc[y['거래일'].dt.month.isin([7,8]),'수량'].sum()
         timing.append({'대분류':cat,'성수기전매입비중':pre/pqty if pd.notna(pqty) and pqty>0 and 0<=pre<=pqty else np.nan,'성수기판매비중':peak/sqty if pd.notna(sqty) and sqty>0 and 0<=peak<=sqty and not y['수량'].isna().any() else np.nan})
-    return {'categories':cats,'models':models,'monthly':monthly,'flow':pd.DataFrame(flows),'timing':pd.DataFrame(timing),'day':day,'opening':opening,'a':a,'b':b,'complete':{k:cov(k,a,b) for k in KINDS},'scope_confirmed':cfg.get('warehouse_scope_confirmed',False),'timing_confirmed':cfg.get('snapshot_timing_confirmed',False),'forecast_months':len(complete_months),'unknown_sales':int(ss['대분류'].eq('미분류').sum()),'missing_qty':sum(int(f['수량'].isna().sum()) for f in (pp,ss)),'missing_amount':sum(int(f['공급가액'].isna().sum()) for f in (pp,ss)),'history_unknown':int(hist['대분류'].eq('미분류').sum()),'horizon':horizon,'safety':safety,'tolerance':tolerance}
+    return {'categories':cats,'models':models,'monthly':monthly,'flow':pd.DataFrame(flows),'timing':pd.DataFrame(timing),'day':day,'opening':opening,'a':a,'b':b,'complete':{k:cov(k,a,b) for k in KINDS},'scope_confirmed':cfg.get('warehouse_scope_confirmed',False),'timing_confirmed':cfg.get('snapshot_timing_confirmed',False),'forecast_months':len(complete_months),'unknown_sales':int(ss['대분류'].eq('미분류').sum()),'missing_qty':sum(int(f['수량'].isna().sum()) for f in (pp,ss)),'missing_amount':int(pp['공급가액'].isna().sum())+int(ss[sf].isna().sum()),'history_unknown':int(hist['대분류'].eq('미분류').sum()),'horizon':horizon,'safety':safety,'tolerance':tolerance}

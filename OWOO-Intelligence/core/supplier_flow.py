@@ -1,6 +1,7 @@
 """Supplier-centred observed product flow; not a lot ledger or stock reconciliation."""
 import numpy as np
 import pandas as pd
+from .sales_policy import display_field, vending_codes
 from .analytics import coverage, monthly, supplier_sets
 from .supplier_inventory import candy_codes, quantity_filter, interval
 from .flow_insights import names_for_models, paired_prices, profit_estimates, category_projection
@@ -30,6 +31,8 @@ def build_flow(d, cfg, partner, a, b, exclude_candy=True):
     p = filtered(d['purchase'])
     s = filtered(d['sales'])
     t = filtered(d['transfer'])
+    sf=display_field(s)
+    vc=vending_codes(d['master'])
 
     x = interval(p, a, b)
     x = x.loc[x['거래처통합명'].eq(partner)] if not x.empty else x
@@ -60,7 +63,7 @@ def build_flow(d, cfg, partner, a, b, exclude_candy=True):
 
     mon = []
     for k, z, label, kind in [('purchase', x, '매입', '매입현황'), ('sales', y, '판매', '판매현황')]:
-        for field, unit in [('수량', '수량'), ('공급가액', '금액')]:
+        for field, unit in [('수량', '수량'), (sf if k=='sales' else '공급가액', '금액')]:
             q = monthly(z, d['manifest'], kind, a, b, field=field, blocked=k in d['blocked'])
             q = q.rename(columns={'금액': '값'})
             q['구분'] = label
@@ -116,7 +119,7 @@ def build_flow(d, cfg, partner, a, b, exclude_candy=True):
     z = apply_prices(z, prices_now)
     opening = apply_prices(opening, prices_open)
 
-    stores = grouped(y, '창고명', ['수량', '공급가액'])
+    stores = grouped(y, '창고명', ['수량', sf]).rename(columns={sf:'공급가액'})
     warehouses = grouped(z, '창고명', ['재고수량', '참고재고금액'])
     opening_wh = grouped(opening, '창고명', ['재고수량', '참고재고금액'])
     moves = grouped(tr, '입고창고명', ['수량'])
@@ -137,7 +140,7 @@ def build_flow(d, cfg, partner, a, b, exclude_candy=True):
             (x, '수량', '매입수량', '연결품목코드', complete['purchase']),
             (x, '공급가액', '매입금액', '연결품목코드', complete['purchase']),
             (y, '수량', '판매수량', '연결품목코드', complete['sales']),
-            (y, '공급가액', '판매금액', '연결품목코드', complete['sales']),
+            (y, sf, '판매금액', '연결품목코드', complete['sales']),
             (z, '재고수량', '재고수량', '품목코드', False),
             (z, '참고재고금액', '참고재고금액', '품목코드', False),
         ]
@@ -174,7 +177,7 @@ def build_flow(d, cfg, partner, a, b, exclude_candy=True):
         '매입수량': total(x, '수량', complete['purchase']),
         '매입금액': total(x, '공급가액', complete['purchase']),
         '판매수량': total(y, '수량', complete['sales']),
-        '판매금액': total(y, '공급가액', complete['sales']),
+        '판매금액': total(y, sf, complete['sales']),
         '재고수량': total(z, '재고수량', stock_complete),
         '참고재고금액': total(z, '참고재고금액', stock_complete),
     }
@@ -189,11 +192,15 @@ def build_flow(d, cfg, partner, a, b, exclude_candy=True):
     historical_sales=s.loc[s['거래일'].le(day)&~s['내부거래']&s['연결품목코드'].isin(codes)] if pd.notna(day) and not s.empty else s.iloc[:0]
     profit=profit_estimates(y,z,reference_prices(b),paired_prices(historical_sales),complete['sales'])
     all_snapshot=d['stock'].loc[d['stock']['기준일'].eq(day)&~d['stock']['품목코드'].isin(excluded)] if pd.notna(day) else d['stock'].iloc[:0]
-    forecast=category_projection(s,z,all_snapshot,d['master'],d['manifest'],d['blocked'],day,cfg)
+    # Vending ERP store stock is not reliable for physical sell-through; exclude from projection only.
+    forecast=category_projection(s.loc[~s['연결품목코드'].isin(vc)] if not s.empty else s,z.loc[~z['품목코드'].isin(vc)],all_snapshot.loc[~all_snapshot['품목코드'].isin(vc)],d['master'],d['manifest'],d['blocked'],day,cfg)
+    vp=y.loc[y['매출구분'].eq('자판기 간주매출')] if '매출구분' in y else y.iloc[:0]
+    normal=y.loc[~y.index.isin(vp.index)]
+    vend=dict(qty=total(vp,'수량'),gross=total(vp,sf),normal_gross=total(normal,sf),stock=total(z.loc[z['품목코드'].isin(vc)],'재고수량'),codes=len(codes&vc))
     return dict(
         totals=totals,
         averages={'평균매입단가': avg_purchase, '평균판매단가': avg_sales},
-        profit=profit, forecast=forecast, opening_missing=len(codes-present_open),
+        profit=profit, forecast=forecast, vending=vend, opening_missing=len(codes-present_open),
         monthly=pd.concat(mon, ignore_index=True),
         stores=stores,
         warehouses=warehouses,
@@ -208,6 +215,6 @@ def build_flow(d, cfg, partner, a, b, exclude_candy=True):
         unlinked=int(x['연결품목코드'].eq('').sum()) if not x.empty else 0,
         missing_snapshot=len(codes - present),
         unknown_cost_qty=unknown,
-        missing_values={k: int(f[['수량', '공급가액']].isna().any(axis=1).sum()) if not f.empty else 0 for k, f in [('purchase', x), ('sales', y)]},
+        missing_values={k: int(f[['수량', sf if k=='sales' else '공급가액']].isna().any(axis=1).sum()) if not f.empty else 0 for k, f in [('purchase', x), ('sales', y)]},
         hq=hq,
     )
