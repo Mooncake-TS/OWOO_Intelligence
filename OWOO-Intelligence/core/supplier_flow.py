@@ -21,7 +21,7 @@ def grouped(x, key, fields):
     return z.groupby(key, as_index=False)[fields].sum(min_count=1)
 
 
-def build_flow(d, cfg, partner, a, b, exclude_candy=True):
+def build_flow(d, cfg, partner, a, b, exclude_candy=True, decision=False):
     a, b = pd.Timestamp(a), pd.Timestamp(b)
     excluded = candy_codes(d['master']) if exclude_candy else set()
 
@@ -42,6 +42,12 @@ def build_flow(d, cfg, partner, a, b, exclude_candy=True):
     # Include other suppliers observed at any date, including after the selected period:
     sets = supplier_sets(p)
     shared = {c for c in codes if len(sets.get(c, ())) > 1}
+
+    own_purchase=x.copy()
+    if decision and shared:
+        # All four flow nodes refer to the same related-SKU cohort.
+        x=interval(p,a,b)
+        x=x.loc[x["연결품목코드"].isin(codes)]
 
     y = interval(s, a, b)
     if not y.empty:
@@ -77,8 +83,14 @@ def build_flow(d, cfg, partner, a, b, exclude_candy=True):
 
     z = d['stock'].iloc[:0].copy()
     opening = d['stock'].iloc[:0].copy()
+    all_snapshot=d['stock'].loc[d['stock']['기준일'].eq(day)&~d['stock']['품목코드'].isin(excluded)].copy() if pd.notna(day) else d['stock'].iloc[:0].copy()
+    physical=pd.DataFrame()
+    if decision:
+        from .decision_stock import corrected_snapshot
+        all_snapshot,physical=corrected_snapshot(all_snapshot,day,hq)
+        if not physical.empty:physical=physical.loc[physical['품목코드'].isin(codes)]
     if pd.notna(day):
-        z = d['stock'].loc[d['stock']['기준일'].eq(day) & d['stock']['품목코드'].isin(codes)].copy()
+        z=all_snapshot.loc[all_snapshot['품목코드'].isin(codes)].copy()
     if pd.notna(start_day):
         opening = d['stock'].loc[d['stock']['기준일'].eq(start_day) & d['stock']['품목코드'].isin(codes)].copy()
 
@@ -91,7 +103,7 @@ def build_flow(d, cfg, partner, a, b, exclude_candy=True):
             return pd.Series(dtype=float)
         ref = p.loc[
             p['거래일'].le(cutoff)
-            & p['거래처통합명'].eq(partner)
+            & (p['거래처통합명'].eq(partner) | (decision and bool(shared)))
             & p['연결품목코드'].isin(codes)
             & p['수량'].gt(0)
             & p['공급가액'].gt(0)
@@ -191,14 +203,18 @@ def build_flow(d, cfg, partner, a, b, exclude_candy=True):
     # Compare profit on matched SKU quantities rather than one blended price.
     historical_sales=s.loc[s['거래일'].le(day)&~s['내부거래']&s['연결품목코드'].isin(codes)] if pd.notna(day) and not s.empty else s.iloc[:0]
     profit=profit_estimates(y,z,reference_prices(b),paired_prices(historical_sales),complete['sales'])
-    all_snapshot=d['stock'].loc[d['stock']['기준일'].eq(day)&~d['stock']['품목코드'].isin(excluded)] if pd.notna(day) else d['stock'].iloc[:0]
     # Vending ERP store stock is not reliable for physical sell-through; exclude from projection only.
     forecast=category_projection(s.loc[~s['연결품목코드'].isin(vc)] if not s.empty else s,z.loc[~z['품목코드'].isin(vc)],all_snapshot.loc[~all_snapshot['품목코드'].isin(vc)],d['master'],d['manifest'],d['blocked'],day,cfg)
+    guidance=pd.DataFrame()
+    if decision:
+        from .decision_stock import purchase_guidance
+        guidance=purchase_guidance(s.loc[~s['연결품목코드'].isin(vc)],all_snapshot.loc[~all_snapshot['품목코드'].isin(vc)],d['master'],d['manifest'],d['blocked'],day,cfg,codes-vc)
     vp=y.loc[y['매출구분'].eq('자판기 간주매출')] if '매출구분' in y else y.iloc[:0]
     normal=y.loc[~y.index.isin(vp.index)]
     vend=dict(qty=total(vp,'수량'),gross=total(vp,sf),normal_gross=total(normal,sf),stock=total(z.loc[z['품목코드'].isin(vc)],'재고수량'),codes=len(codes&vc))
     return dict(
         totals=totals,
+        decision_scope=bool(decision and shared), own_purchase_qty=total(own_purchase,'수량',complete['purchase']), own_purchase_amount=total(own_purchase,'공급가액',complete['purchase']), physical=physical, guidance=guidance,
         averages={'평균매입단가': avg_purchase, '평균판매단가': avg_sales},
         profit=profit, forecast=forecast, vending=vend, opening_missing=len(codes-present_open),
         monthly=pd.concat(mon, ignore_index=True),
@@ -212,7 +228,7 @@ def build_flow(d, cfg, partner, a, b, exclude_candy=True):
         complete=complete,
         codes=len(codes),
         shared=len(shared),
-        unlinked=int(x['연결품목코드'].eq('').sum()) if not x.empty else 0,
+        unlinked=int(own_purchase['연결품목코드'].eq('').sum()) if not own_purchase.empty else 0,
         missing_snapshot=len(codes - present),
         unknown_cost_qty=unknown,
         missing_values={k: int(f[['수량', sf if k=='sales' else '공급가액']].isna().any(axis=1).sum()) if not f.empty else 0 for k, f in [('purchase', x), ('sales', y)]},

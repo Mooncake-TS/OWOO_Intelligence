@@ -63,7 +63,7 @@ hr { border-color:#E1E7EF; }
   [data-testid="stVegaLiteChart"] { padding:.35rem; }
 }
 </style>''',unsafe_allow_html=True)
-st.sidebar.markdown('''<div class="ow-brand"><div class="ow-brand-mark">OW</div><div><div class="ow-brand-name">OWOO Intelligence</div><div class="ow-brand-sub">THEME TEAM / V2.0.1</div></div></div>''',unsafe_allow_html=True)
+st.sidebar.markdown('''<div class="ow-brand"><div class="ow-brand-mark">OW</div><div><div class="ow-brand-name">OWOO Intelligence</div><div class="ow-brand-sub">THEME TEAM / V3.1</div></div></div>''',unsafe_allow_html=True)
 menu=st.sidebar.radio('분석 메뉴',['거래처 흐름 분석','수영복 판매 분석','매장별 종합 실적 분석','매입 적절성 분석'],key='nav_inventory_v14')
 section=menu
 root=Path(os.environ.get('OWOO_DATA_DIR',str(ROOT/'data'))).expanduser().resolve()
@@ -73,7 +73,7 @@ try:
     config=settings();sig=signature(root)
 except Exception:
     logging.exception('OWOO settings/signature error');st.error('설정 또는 데이터 폴더 접근 오류입니다. config/settings.json 및 파일 권한을 확인하세요.');st.stop()
-revision=(str(root),sig,json.dumps(config,ensure_ascii=False,sort_keys=True),"3.0.1") # V3.0.1 data policy cache invalidation
+revision=(str(root),sig,json.dumps(config,ensure_ascii=False,sort_keys=True),"3.1") # V3.1 restored decision view
 # One shared, read-only dataset per revision. Page code must never mutate this object.
 @st.cache_resource(show_spinner=False,max_entries=1)
 def cached(path,files,config_json,policy_version):
@@ -104,10 +104,7 @@ def forecast_cached(series,year,cut):
 @st.cache_data(show_spinner=False,max_entries=4)
 def flow_cached(revision,partner,a,b,exclude,_data,_config):
     from core.supplier_flow import build_flow
-    r=build_flow(_data,_config,partner,a,b,exclude)
-    from core.mixed_stock import build_mixed
-    r["mixed"]=build_mixed(_data,_config,partner,a,b,exclude)
-    return r
+    return build_flow(_data,_config,partner,a,b,exclude,decision=True)
 @st.cache_data(show_spinner=False,max_entries=3)
 def swimwear_cached(revision,a,b,stores,_data,_config):
     from core.swimwear import build_swimwear
@@ -155,8 +152,11 @@ with st.sidebar.expander('데이터 기준 및 상태',expanded=False):
             st.dataframe(v.loc[v['판매표시금액'].isna(),['거래일','창고명','이동품목코드','수량','가격품목코드']],hide_index=True,use_container_width=True)
         st.caption('김해롯데만 거래처용 추정. 매장 실적은 ERP 정상 판매 + 월별 확정액(812만 3,500원); 수기 합계행 중복 방지. 다른 매장은 ERP 유지.')
 if d.get('vending_status',{}).get('enabled') and (not d['vending_status'].get('coverage') or d['vending_status'].get('unknown') or d['vending_status'].get('outside')):
-    st.warning('김해롯데 자판기 간주매출은 일부 이동기간/단가 검증이 필요합니다. 확인 가능한 금액만 반영하며 데이터 기준 및 상태에서 확인할 수 있습니다.')
-if not issues.empty and issues['상태'].eq('오류').any():st.warning('파일 오류 또는 기간 중복이 있습니다. 서버 로그 및 원본 파일을 확인하세요. 현재 결과는 부분 자료일 수 있습니다.')
+    with st.sidebar.expander('자판기 추정 검증',expanded=False):
+        st.caption('김해롯데 간주매출은 일부 이동기간/단가 검증 필요. 확인 가능한 금액만 반영합니다.')
+if not issues.empty and issues['상태'].eq('오류').any():
+    with st.sidebar.expander('원본 파일 검증',expanded=False):
+        st.warning('파일 오류 또는 기간 중복이 있습니다. 현재 결과는 부분 자료일 수 있습니다.')
 if m.empty and menu not in ('데이터 품질','설정 및 개발계획'):
     st.error('상품마스터가 없거나 읽을 수 없어 분석을 중단했습니다. 원본 파일을 확인하세요.');st.stop()
 

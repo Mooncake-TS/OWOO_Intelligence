@@ -154,25 +154,11 @@ def render(d, config, revision, cached_flow):
     avg = r['averages']
     profit = r['profit']
 
-    st.caption(f'조회 종료일까지 거래처에서 매입한 관련 품목 {r["codes"]:,}종 · 정상 판매는 내부 반출 제외 · 매출 VAT 포함 · 매입·원가 VAT 제외 · 재고는 최신 전산 스냅샷 기준')
-    if not all(r['complete'].values()) or any(r['missing_values'].values()) or r['unlinked']:
-        st.warning('일부 조회기간 또는 거래 수치·상품 연결이 불완전합니다. 확보 실적만 표시되며, 일부 값은 잠정치일 수 있습니다.')
-    if r['shared'] and r.get('mixed') is None:
-        st.caption('복수 거래처에서 함께 매입한 상품은 판매와 재고가 해당 거래처에만 귀속된 값이 아닙니다. 관련 상품 전체 흐름으로 해석하세요.')
-
     if not r['codes']:
         st.info('선택 거래처의 연결 가능한 상품이 없습니다.'); return
-    if r.get('mixed') is not None:
-        from .mixed_stock_view import render_mixed
-        render_mixed(r['mixed'])
-        if r.get('vending',{}).get('codes'):
-            v=r['vending'];st.caption(f'김해 자판기 품목별 이동 기반 간주매출 (수불 및 실제 매출과 별도): {qty(v["qty"])} / {won(v["gross"])}')
-        if 'error' not in r['mixed']:
-            with st.expander('관련 상품 전체 수요·소진 참고 전망',expanded=False):
-                st.caption('선택 업체만의 재고가 아닌 관련 품목 전체 ERP 재고 및 전체 상품군 수요입니다. 실사 보정 전 참고값이며 업체별 소진 전망이 아닙니다.')
-                forecast_view(r)
-        # Prevent an inconsistent selected-supplier purchase vs all-source sale/profit hero.
-        return
+    st.caption(f'관련 품목 {r["codes"]:,}종 · 매출 VAT 포함 / 매입·원가 VAT 제외 · 재고 기준일 {pd.Timestamp(r["day"]).date() if pd.notna(r["day"]) else "미등록"}')
+    if r.get('decision_scope'):
+        st.caption(f'공통 품목 포함: 아래 흐름은 관련 상품 전체 매입·판매·재고 기준입니다. 선택 업체 실제 매입 {qty(r["own_purchase_qty"])} / {won(r["own_purchase_amount"])}.')
     st.subheader('01. 상품과 돈의 흐름')
     hero_flow(r,partner,dr)
     if r.get('vending',{}).get('codes'):
@@ -181,6 +167,7 @@ def render(d, config, revision, cached_flow):
     st.subheader('02. 재고는 어디에 남아 있나요?')
     stock_distribution(r)
     st.subheader('03. 이 재고를 다 팔려면 얼마나 걸릴까요?')
+    next_purchase_view(r)
     forecast_view(r)
     st.subheader('04. 월별 매입과 판매')
     monthly_chart(r['monthly'], '수량')
@@ -195,9 +182,27 @@ def render(d, config, revision, cached_flow):
     items = r['models'].sort_values('매입금액', ascending=False)
     item_compare_chart(items, '금액')
     st.caption('모델별 색상·사이즈 합산. 상품명은 사이즈 표기를 제거하고, 이름이 중복된 모델에는 모델번호를 표시합니다. 매입 상위 10개 · 판매 및 재고는 관련 상품 실적.')
+    with st.expander('거래처별 실재고 및 데이터 검증', expanded=False):
+        if not all(r['complete'].values()) or any(r['missing_values'].values()) or r['unlinked']:
+            st.caption('일부 조회기간·거래수치·상품 연결 불완전: 확보 자료 기준 잠정 실적입니다.')
+        physical=r.get('physical',pd.DataFrame())
+        if not physical.empty:
+            st.dataframe(physical,hide_index=True,use_container_width=True)
+            st.caption('11/30 실사 확정 수량은 본사에만 적용. 일부 실사 상품의 나머지는 ERP 참고 수량이며 업체 미확정입니다.')
+        if r.get('decision_scope'):
+            st.caption('기초 거래처 미확인분 및 매장 귀속은 추정 대상입니다. 아래 계산은 선택한 기간 종료일에 재고 스냅샷이 있을 때만 가능합니다.')
+            if st.checkbox('거래처별 판매·잔량 추정 상세 계산',key='decision_mixed_detail'):
+                from .mixed_stock import build_mixed
+                with st.spinner('추정 상세 계산 중…'):
+                    mixed=build_mixed(d,config,partner,str(dr[0]),str(dr[1]),exclude)
+                if mixed and 'error' not in mixed:
+                    from .mixed_stock_view import render_mixed
+                    render_mixed(mixed)
+                elif mixed:st.caption(mixed['error'])
     with st.expander('본사 출고 이동 및 계산 기준'):
+
         horizontal_bar(r['moves'],'입고창고명','수량','본사에서 다른 창고로 이동한 수량','#89ABD6','수량',top=None)
-        st.caption('일반 상품 이동은 판매가 아닙니다. 김해롯데 자판기만 순이동을 간주매출로 산정합니다. 판매금액 VAT 포함, 매입·재고원가·손익 비교 VAT 제외. 재고 원가는 해당 거래처의 기준일까지 관측된 정상 양수 매입 가중단가를 SKU별 적용한 참고값. 예상 매출은 재고 기준일까지 관측된 양수 판매 가중단가를 SKU별 적용. 판매원가는 기간 종료일까지의 참고 매입단가를 SKU별 적용합니다. 매입 및 판매는 반품 차감 집계. 재고는 업로드된 재고 파일의 창고 범위입니다.')
+        st.caption('일반 상품 이동은 판매가 아닙니다. 김해롯데 자판기만 순이동을 간주매출로 산정합니다. 판매금액 VAT 포함, 매입·재고원가·손익 비교 VAT 제외. 재고 원가는 기준일까지 관측된 정상 양수 매입 가중단가(공통상품은 관련 전체 매입처 기준)를 SKU별 적용한 참고값. 예상 매출은 재고 기준일까지 관측된 양수 판매 가중단가를 SKU별 적용. 판매원가는 기간 종료일까지의 참고 매입단가를 SKU별 적용합니다. 매입 및 판매는 반품 차감 집계. 재고는 업로드된 재고 파일의 창고 범위입니다.')
 
 
 def chart_domain(series, vertical=False):
@@ -217,10 +222,10 @@ def hero_flow(r,partner,dr):
         return f'''<div style="flex:1;min-width:205px;padding:21px 16px 18px;border-top:5px solid {color};background:white;box-sizing:border-box">
         <div style="font-size:12px;letter-spacing:.08em;font-weight:750;color:{color}">{e(step)}</div><div style="font-size:18px;color:#24354B;font-weight:750;margin:8px 0 14px">{e(question)}</div>
         <div style="font-size:clamp(20px,2.2vw,30px);line-height:1.25;font-weight:800;color:#24354B;letter-spacing:-.045em">{e(big)}</div><div style="font-size:19px;font-weight:700;color:{color};margin:6px 0 12px">{e(sub)}</div><div style="font-size:13px;line-height:1.65;color:#52677E;white-space:pre-line">{e(detail)}</div></div>'''
-    nodes=[block('01 / BUY','얼마나 샀나요?',qty(t['매입수량']),won(t['매입금액']),f'평균 매입단가 {won(a["평균매입단가"])}\n조회기간 매입 실적','#527BAE'),block('02 / SELL','얼마나 팔았나요?',qty(t['판매수량']),won(t['판매금액']),f'평균 판매단가 {won(a["평균판매단가"])}\n추정 매출총이익 {won(p["추정실현이익"])}','#286DC6'),block('03 / STOCK','얼마나 남았나요?',qty(t['재고수량']),won(t['참고재고금액']),f'재고 기준일 {day}\n참고 재고원가 · 실시간 아님','#258B80')]
+    nodes=[block('01 / BUY','얼마나 샀나요?',qty(t['매입수량']),won(t['매입금액']),f'평균 매입단가 {won(a["평균매입단가"])}\n'+(f'선택 업체 {qty(r["own_purchase_qty"])} / {won(r["own_purchase_amount"])}' if r.get('decision_scope') else '조회기간 매입 실적'),'#527BAE'),block('02 / SELL','얼마나 팔았나요?',qty(t['판매수량']),won(t['판매금액']),f'평균 판매단가 {won(a["평균판매단가"])}\n추정 매출총이익 {won(p["추정실현이익"])}','#286DC6'),block('03 / STOCK','얼마나 남았나요?',qty(t['재고수량']),won(t['참고재고금액']),f'재고 기준일 {day}\n참고 재고원가 · 실시간 아님','#258B80')]
     f=r['forecast'];w=r['warehouses'];h=w.loc[w['창고명'].eq(r['hq']),'재고수량'];other=w.loc[~w['창고명'].eq(r['hq']),'재고수량']
     hq=qty(h.sum(min_count=1));other_qty=qty(other.sum(min_count=1))
-    nodes[2]=block('03 / STOCK','어디에 얼마나 남았나요?',qty(t['재고수량']),won(t['참고재고금액']),f'본사 {hq} / 본사 외 {other_qty}\n기준일 {day} · 참고 재고원가','#258B80')
+    nodes[2]=block('03 / STOCK','어디에 얼마나 남았나요?',qty(t['재고수량']),won(t['참고재고금액']),f'본사 {hq} / 본사 외 {other_qty}\n기준일 {day} · 실사 우선 / ERP 참고 · 재고원가','#258B80')
     forecast_label=(f['months100'] or '36개월 내 미소진') if not f['curve'].empty else '판단 유보'
     forecast_sub=(f"90% 소진: {f['months90'] or '36개월 내 미도달'}") if not f['curve'].empty else '재고·판매 자료 확인 필요'
     forecast_detail=f"재고 기준일 {day}부터\n36개월 후 잔량 {qty(f['remaining'])} · 재고비중 기준" if not f['curve'].empty else '추정 불가'
@@ -239,7 +244,7 @@ def hero_flow(r,partner,dr):
 
 def stock_distribution(r):
     w=r['warehouses'];t=r['totals'];day=str(pd.Timestamp(r['day']).date()) if pd.notna(r['day']) else '미등록'
-    st.markdown(f"**전체 전산재고 {qty(t['재고수량'])}　|　참고 재고원가 {won(t['참고재고금액'])}**")
+    st.markdown(f"**전체 현재재고 {qty(t['재고수량'])}　|　참고 재고원가 {won(t['참고재고금액'])}**")
     st.caption(f'재고 기준일 {day} · 원본 전체 창고 범위 · 재고 미확인 {r["missing_snapshot"]:,}종 · 원가 미확정 절대수량 {qty(r["unknown_cost_qty"])}')
     if w.empty:st.info('재고 자료가 없습니다.');return
     h=w.loc[w['창고명'].eq(r['hq'])];others=w.loc[~w['창고명'].eq(r['hq'])]
@@ -282,3 +287,19 @@ def forecast_view(r):
     z=curve.melt(id_vars=['월','순서'],value_vars=['예상잔량','수요집중잔량'],var_name='시나리오',value_name='잔량');z['시나리오']=z['시나리오'].map({'예상잔량':'재고비중 기준','수요집중잔량':'수요 집중 시'});z['표시']=z['잔량'].map(qty)
     base=alt.Chart(z).encode(x=alt.X('월:O',sort=order,title=None,axis=alt.Axis(labelAngle=-45,labelOverlap=True)),y=alt.Y('잔량:Q',title='예상 남은 재고(개)',axis=alt.Axis(format=',.0f'),scale=alt.Scale(domain=chart_domain(z['잔량'],True))),color=alt.Color('시나리오:N',scale=alt.Scale(domain=['재고비중 기준','수요 집중 시'],range=['#258B80','#89ABD6']),legend=alt.Legend(orient='top')),tooltip=['월','시나리오',alt.Tooltip('잔량:Q',format=',.0f')]);line=base.mark_line(strokeWidth=3);points=base.transform_filter('(datum.순서 % 3 == 0)').mark_point(filled=True,size=48);labels=base.transform_filter('(datum.순서 % 3 == 0) && datum.시나리오 == "재고비중 기준"').mark_text(dy=-11,fontSize=12,fontWeight='bold').encode(text='표시:N',color=alt.value(INK));display_chart((line+points+labels).properties(height=370,title='대분류 수요 기반 재고 감소 시나리오'))
     st.caption('기준 전망: 대분류별 전체 양수재고 중 선택 상품의 비중만큼 매월 수요를 배정(기준일 비중 고정). 수요 집중 시: 분류 수요 전량을 선택 상품에 배정한 빠른 소진 시나리오. 신규 입고 없음, 본사에서 매장으로 공급 가능, 같은 분류 상품 간 대체 가능을 가정합니다. 사이즈·색상·브랜드별 선호 차이와 기준일 이후 실제 판매는 반영하지 않습니다.')
+
+
+def next_purchase_view(r):
+    z=r.get('guidance',pd.DataFrame())
+    st.markdown('**내년에는 얼마나 더 매입해야 할까요?**')
+    if z.empty or z['내년 추가 필요량'].notna().sum()==0:
+        st.caption('연간 수요 또는 재고 자료가 부족하여 추가 필요량을 계산하지 않았습니다.');return
+    year=pd.Timestamp(r['day']).year+1
+    known=z.loc[z['내년 추가 필요량'].notna()]
+    a,b,c=st.columns(3)
+    a.metric(f'{year}년 예상수요',qty(known['내년 예상수요'].sum(min_count=1)))
+    b.metric('연말 이월 전망',qty(known['연말 이월 전망'].sum(min_count=1)))
+    c.metric('추가 필요량',qty(known['내년 추가 필요량'].sum(min_count=1)))
+    if len(known)<len(z):st.caption(f'계산 가능한 {len(known)}개 분류 합계 · 미확정 {len(z)-len(known)}개 분류 제외')
+    st.dataframe(z,hide_index=True,use_container_width=True,column_config={k:st.column_config.NumberColumn(format='%.0f') for k in z.columns if k!='대분류'})
+    st.caption('관련 대분류 전체(모든 매입처) 수요 기준. 과거 완전 조회월의 동월 평균, 기준일 이후 연말 예상 판매 차감, 내년 수요와 이월재고 차이의 양수 부분을 분류별 합산. 미확정 분류는 제외. 안전재고·발주잔량·납기·SKU별 수요는 미반영이며 특정 거래처 발주 확정량이 아닙니다.')
