@@ -63,7 +63,7 @@ hr { border-color:#E1E7EF; }
   [data-testid="stVegaLiteChart"] { padding:.35rem; }
 }
 </style>''',unsafe_allow_html=True)
-st.sidebar.markdown('''<div class="ow-brand"><div class="ow-brand-mark">OW</div><div><div class="ow-brand-name">OWOO Intelligence</div><div class="ow-brand-sub">THEME TEAM / V3.2</div></div></div>''',unsafe_allow_html=True)
+st.sidebar.markdown('''<div class="ow-brand"><div class="ow-brand-mark">OW</div><div><div class="ow-brand-name">OWOO Intelligence</div><div class="ow-brand-sub">THEME TEAM / V3.2.1</div></div></div>''',unsafe_allow_html=True)
 menu=st.sidebar.radio('분석 메뉴',['거래처 흐름 분석','수영복 판매 분석','매장별 종합 실적 분석','매입 적절성 분석'],key='nav_inventory_v14')
 section=menu
 root=Path(os.environ.get('OWOO_DATA_DIR',str(ROOT/'data'))).expanduser().resolve()
@@ -73,7 +73,7 @@ try:
     config=settings();sig=signature(root)
 except Exception:
     logging.exception('OWOO settings/signature error');st.error('설정 또는 데이터 폴더 접근 오류입니다. config/settings.json 및 파일 권한을 확인하세요.');st.stop()
-revision=(str(root),sig,json.dumps(config,ensure_ascii=False,sort_keys=True),"3.2") # V3.2 disjoint analysis scopes
+revision=(str(root),sig,json.dumps(config,ensure_ascii=False,sort_keys=True),"3.2.1") # Versioned flow modules; invalidate prior cached results
 # One shared, read-only dataset per revision. Page code must never mutate this object.
 @st.cache_resource(show_spinner=False,max_entries=1)
 def cached(path,files,config_json,policy_version):
@@ -103,7 +103,7 @@ def forecast_cached(series,year,cut):
     return business_plan(series,year,cut)
 @st.cache_data(show_spinner=False,max_entries=4)
 def flow_cached(revision,partner,a,b,exclude,_data,_config):
-    from core.supplier_flow import build_flow
+    from core.supplier_flow_v321 import build_flow
     return build_flow(_data,_config,partner,a,b,exclude,decision=True,grouped_scope=True)
 @st.cache_data(show_spinner=False,max_entries=3)
 def swimwear_cached(revision,a,b,stores,_data,_config):
@@ -238,7 +238,7 @@ def choose_period():
     return a,b
 
 if menu=='거래처 흐름 분석':
-    from core.flow_view import render
+    from core.flow_view_v321 import render
     render(d,config,revision,flow_cached)
 
 elif menu=='수영복 판매 분석':
