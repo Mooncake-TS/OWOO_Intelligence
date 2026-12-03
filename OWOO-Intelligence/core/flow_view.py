@@ -125,7 +125,9 @@ def render(d, config, revision, cached_flow):
     if p.empty:
         st.info('매입자료가 없습니다.')
         return
-    partners = p.loc[p['거래처통합명'].ne(''), '거래처통합명'].value_counts().index.tolist()
+    from .analysis_scope import analysis_scopes
+    scopes = analysis_scopes(p,d['master'],config)
+    partners = list(scopes)
     if not partners:
         st.info('거래처 자료가 없습니다.')
         return
@@ -140,7 +142,7 @@ def render(d, config, revision, cached_flow):
     start = max(lo, pd.Timestamp(end.year, 1, 1).date())
 
     c = st.columns([1.3, 1.8, 0.8])
-    partner = c[0].selectbox('거래처 선택', partners, key='flow_partner_v14')
+    partner = c[0].selectbox('거래처 / 통합상품 선택', partners, key='flow_partner_v32')
     dr = c[1].date_input('조회기간', (start, end), min_value=lo, max_value=hi, key='flow_period_v14')
     exclude = c[2].toggle('사탕 제외', value=True, key='flow_candy_v14')
     if len(dr) != 2:
@@ -157,10 +159,17 @@ def render(d, config, revision, cached_flow):
     if not r['codes']:
         st.info('선택 거래처의 연결 가능한 상품이 없습니다.'); return
     st.caption(f'관련 품목 {r["codes"]:,}종 · 매출 VAT 포함 / 매입·원가 VAT 제외 · 재고 기준일 {pd.Timestamp(r["day"]).date() if pd.notna(r["day"]) else "미등록"}')
+    if r.get('scope') and r['scope']['kind'] in ('product','internal_shared'):
+        st.caption('통합 매입처: '+', '.join(r['scope']['partners'])+' · 공통 판매기록 한 번만 집계')
+    elif r.get('scope') and r['scope']['kind']=='supplier' and r.get('excluded_purchase_amount'):
+        st.caption(f'통합상품으로 별도 분석한 매입: {qty(r["excluded_purchase_qty"])} / {won(r["excluded_purchase_amount"])} (아래 실적에서 제외)')
     if r.get('decision_scope'):
         st.caption(f'공통 품목 포함: 아래 흐름은 관련 상품 전체 매입·판매·재고 기준입니다. 선택 업체 실제 매입 {qty(r["own_purchase_qty"])} / {won(r["own_purchase_amount"])}.')
     st.subheader('01. 상품과 돈의 흐름')
     hero_flow(r,partner,dr)
+    if r.get('scope') and r['scope']['kind'] in ('product','internal_shared'):
+        with st.expander('통합상품 매입처별 실제 매입 내역',expanded=False):
+            st.dataframe(r['purchase_breakdown'].rename(columns={'수량':'매입수량','공급가액':'매입금액(VAT 제외)'}),hide_index=True,use_container_width=True)
     if r.get('vending',{}).get('codes'):
         v=r['vending'];st.markdown(f'**김해롯데 자판기 별도 집계** · 간주판매 {qty(v["qty"])} / {won(v["gross"])} · 일반 ERP 판매 {won(v["normal_gross"])}')
         st.caption('본사→김해롯데 순이동 × 김해 출고단가(VAT 포함). 다른 매장의 ERP 판매는 유지합니다. 자판기 공통 품목은 김해 재고가 혼재하므로 소진 전망에서 보수적으로 제외합니다.')
@@ -302,4 +311,4 @@ def next_purchase_view(r):
     c.metric('추가 필요량',qty(known['내년 추가 필요량'].sum(min_count=1)))
     if len(known)<len(z):st.caption(f'계산 가능한 {len(known)}개 분류 합계 · 미확정 {len(z)-len(known)}개 분류 제외')
     st.dataframe(z,hide_index=True,use_container_width=True,column_config={k:st.column_config.NumberColumn(format='%.0f') for k in z.columns if k!='대분류'})
-    st.caption('관련 대분류 전체(모든 매입처) 수요 기준. 과거 완전 조회월의 동월 평균, 기준일 이후 연말 예상 판매 차감, 내년 수요와 이월재고 차이의 양수 부분을 분류별 합산. 미확정 분류는 제외. 안전재고·발주잔량·납기·SKU별 수요는 미반영이며 특정 거래처 발주 확정량이 아닙니다.')
+    st.caption('관련 대분류 전체(모든 매입처) 수요 기준. 다른 거래처/통합상품 화면의 동일 대분류 추가 필요량과 합산하지 마세요. 과거 완전 조회월의 동월 평균, 기준일 이후 연말 예상 판매 차감, 내년 수요와 이월재고 차이의 양수 부분을 분류별 합산. 미확정 분류는 제외. 안전재고·발주잔량·납기·SKU별 수요는 미반영이며 특정 거래처 발주 확정량이 아닙니다.')

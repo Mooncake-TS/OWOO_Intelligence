@@ -21,7 +21,7 @@ def grouped(x, key, fields):
     return z.groupby(key, as_index=False)[fields].sum(min_count=1)
 
 
-def build_flow(d, cfg, partner, a, b, exclude_candy=True, decision=False):
+def build_flow(d, cfg, partner, a, b, exclude_candy=True, decision=False, grouped_scope=False):
     a, b = pd.Timestamp(a), pd.Timestamp(b)
     excluded = candy_codes(d['master']) if exclude_candy else set()
 
@@ -34,20 +34,36 @@ def build_flow(d, cfg, partner, a, b, exclude_candy=True, decision=False):
     sf=display_field(s)
     vc=vending_codes(d['master'])
 
-    x = interval(p, a, b)
-    x = x.loc[x['거래처통합명'].eq(partner)] if not x.empty else x
-    history = p.loc[p['거래일'].le(b)&p['거래처통합명'].eq(partner)&p['수량'].gt(0)] if not p.empty else p
-    codes = (set(history['연결품목코드']) | set(x['연결품목코드'])) - {''} if not p.empty else set()
-
-    # Include other suppliers observed at any date, including after the selected period:
-    sets = supplier_sets(p)
-    shared = {c for c in codes if len(sets.get(c, ())) > 1}
-
-    own_purchase=x.copy()
-    if decision and shared:
-        # All four flow nodes refer to the same related-SKU cohort.
+    scope=None
+    excluded_purchase_qty=excluded_purchase_amount=0.
+    if grouped_scope:
+        from .analysis_scope import analysis_scopes, party_key
+        scopes=analysis_scopes(d['purchase'],d['master'],cfg)
+        scope=scopes.get(partner,{'kind':'unknown','key':'','codes':frozenset(),'partners':[]})
+        # Keep the cohort fixed across dates so opening, sales and stock do not
+        # disappear merely because a SKU has no purchase within the period.
+        codes=set(scope['codes'])-excluded
         x=interval(p,a,b)
-        x=x.loc[x["연결품목코드"].isin(codes)]
+        x=x.loc[x['연결품목코드'].isin(codes)].copy()
+        own_purchase=x.copy()
+        if scope['kind']=='supplier':
+            other=interval(p,a,b)
+            other=other.loc[other['거래처통합명'].map(party_key).eq(scope['key']) & other['연결품목코드'].ne('') & ~other['연결품목코드'].isin(codes)]
+            excluded_purchase_qty=total(other,'수량')
+            excluded_purchase_amount=total(other,'공급가액')
+        sets=supplier_sets(p)
+        shared={c for c in codes if len(sets.get(c,()))>1}
+    else:
+        x = interval(p, a, b)
+        x = x.loc[x['거래처통합명'].eq(partner)] if not x.empty else x
+        history = p.loc[p['거래일'].le(b)&p['거래처통합명'].eq(partner)&p['수량'].gt(0)] if not p.empty else p
+        codes = (set(history['연결품목코드']) | set(x['연결품목코드'])) - {''} if not p.empty else set()
+        sets = supplier_sets(p)
+        shared = {c for c in codes if len(sets.get(c, ())) > 1}
+        own_purchase=x.copy()
+        if decision and shared:
+            x=interval(p,a,b)
+            x=x.loc[x['연결품목코드'].isin(codes)]
 
     y = interval(s, a, b)
     if not y.empty:
@@ -103,7 +119,7 @@ def build_flow(d, cfg, partner, a, b, exclude_candy=True, decision=False):
             return pd.Series(dtype=float)
         ref = p.loc[
             p['거래일'].le(cutoff)
-            & (p['거래처통합명'].eq(partner) | (decision and bool(shared)))
+            & (p['거래처통합명'].eq(partner) | (decision and bool(shared)) | grouped_scope)
             & p['연결품목코드'].isin(codes)
             & p['수량'].gt(0)
             & p['공급가액'].gt(0)
@@ -214,7 +230,7 @@ def build_flow(d, cfg, partner, a, b, exclude_candy=True, decision=False):
     vend=dict(qty=total(vp,'수량'),gross=total(vp,sf),normal_gross=total(normal,sf),stock=total(z.loc[z['품목코드'].isin(vc)],'재고수량'),codes=len(codes&vc))
     return dict(
         totals=totals,
-        decision_scope=bool(decision and shared), own_purchase_qty=total(own_purchase,'수량',complete['purchase']), own_purchase_amount=total(own_purchase,'공급가액',complete['purchase']), physical=physical, guidance=guidance,
+        decision_scope=bool(decision and shared and not grouped_scope), scope=scope, excluded_purchase_qty=excluded_purchase_qty, excluded_purchase_amount=excluded_purchase_amount, own_purchase_qty=total(own_purchase,'수량',complete['purchase']), own_purchase_amount=total(own_purchase,'공급가액',complete['purchase']), physical=physical, guidance=guidance, purchase_breakdown=grouped(x,'거래처통합명',['수량','공급가액']),
         averages={'평균매입단가': avg_purchase, '평균판매단가': avg_sales},
         profit=profit, forecast=forecast, vending=vend, opening_missing=len(codes-present_open),
         monthly=pd.concat(mon, ignore_index=True),
