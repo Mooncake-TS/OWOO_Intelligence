@@ -157,11 +157,22 @@ def render(d, config, revision, cached_flow):
     st.caption(f'조회 종료일까지 거래처에서 매입한 관련 품목 {r["codes"]:,}종 · 정상 판매는 내부 반출 제외 · 매출 VAT 포함 · 매입·원가 VAT 제외 · 재고는 최신 전산 스냅샷 기준')
     if not all(r['complete'].values()) or any(r['missing_values'].values()) or r['unlinked']:
         st.warning('일부 조회기간 또는 거래 수치·상품 연결이 불완전합니다. 확보 실적만 표시되며, 일부 값은 잠정치일 수 있습니다.')
-    if r['shared']:
+    if r['shared'] and r.get('mixed') is None:
         st.caption('복수 거래처에서 함께 매입한 상품은 판매와 재고가 해당 거래처에만 귀속된 값이 아닙니다. 관련 상품 전체 흐름으로 해석하세요.')
 
     if not r['codes']:
         st.info('선택 거래처의 연결 가능한 상품이 없습니다.'); return
+    if r.get('mixed') is not None:
+        from .mixed_stock_view import render_mixed
+        render_mixed(r['mixed'])
+        if r.get('vending',{}).get('codes'):
+            v=r['vending'];st.caption(f'김해 자판기 품목별 이동 기반 간주매출 (수불 및 실제 매출과 별도): {qty(v["qty"])} / {won(v["gross"])}')
+        if 'error' not in r['mixed']:
+            with st.expander('관련 상품 전체 수요·소진 참고 전망',expanded=False):
+                st.caption('선택 업체만의 재고가 아닌 관련 품목 전체 ERP 재고 및 전체 상품군 수요입니다. 실사 보정 전 참고값이며 업체별 소진 전망이 아닙니다.')
+                forecast_view(r)
+        # Prevent an inconsistent selected-supplier purchase vs all-source sale/profit hero.
+        return
     st.subheader('01. 상품과 돈의 흐름')
     hero_flow(r,partner,dr)
     if r.get('vending',{}).get('codes'):

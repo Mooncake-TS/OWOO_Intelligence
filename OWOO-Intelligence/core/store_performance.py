@@ -1,7 +1,7 @@
 """Read-only retail reporting; visitor efficiency on matched full-month scopes."""
 import numpy as np
 import pandas as pd
-from .sales_policy import display_sales
+from .sales_policy import display_sales, actual_retail_sales
 from .analytics import coverage
 from .loader import clean, namekey
 from .swimwear import store_name, store_options
@@ -77,7 +77,7 @@ def build_store_performance(d,cfg,a,b,stores=None,exclude_candy=True,visitor_map
     if a>b:raise ValueError('조회기간 역전')
     pa,pb=a-pd.DateOffset(years=1),b-pd.DateOffset(years=1)
     options=store_options(d,cfg);stores=list(dict.fromkeys(options if stores is None else stores));stores=[s for s in stores if s in options]
-    m=d['master'];s=display_sales(d['sales']);mf=d['manifest'];blocked='sales' in d['blocked']
+    m=d['master'];s=display_sales(actual_retail_sales(d));mf=d['manifest'];blocked='sales' in d['blocked']
     v=d['visitors']; mapping=mapping_options(d,cfg,options) if visitor_map is None else dict(visitor_map)
     # Reject a repeated facility rather than counting the same visitors twice.
     allowed=set(v['시설명']) if not v.empty else set();mapping={k:f for k,f in mapping.items() if k in stores and f in allowed and list(mapping.values()).count(f)==1}
@@ -89,6 +89,8 @@ def build_store_performance(d,cfg,a,b,stores=None,exclude_candy=True,visitor_map
     x.loc[x['모델'].eq(''),'모델']=x.loc[x['모델'].eq(''),'연결품목코드'].map(clean)
     candy=x['연결품목코드'].isin(candy_codes(m)|EDIBLE_CANDY)|x['소분류'].map(namekey).eq('사탕')|x.get('품목명',pd.Series('',index=x.index)).map(namekey).isin(EDIBLE_NAMES)
     x['수량대응매출']=x['공급가액']
+    aggregate_vending=x.get('매출구분',pd.Series('',index=x.index)).eq('자판기 확정매출')
+    x.loc[aggregate_vending,['수량','수량대응매출']]=0.
     if exclude_candy:x.loc[candy,['수량','수량대응매출']]=0.
     current=x.loc[x['거래일'].between(a,b)];prior=x.loc[x['거래일'].between(pa,pb)]
     complete=not blocked and coverage(mf,'판매현황',a,b);prior_complete=not blocked and coverage(mf,'판매현황',pa,pb)
@@ -128,4 +130,4 @@ def build_store_performance(d,cfg,a,b,stores=None,exclude_candy=True,visitor_map
         missing={f:int(c[f].isna().sum()) for f in FIELDS};pmissing={f:int(p[f].isna().sum()) for f in FIELDS}
         detail[store]={'total':ct,'prior':pt,'monthly':sm,'efficiency':ef,'categories':categories(c,p),'products':products(c),'missing':missing,'prior_missing':pmissing,'rows':len(c),'prior_rows':len(p),'yoy':yoy}
         rank.append({'매장':store,**ct,'전년매출':pt['공급가액'],'매출증감률':yoy,'매출증감':ct['공급가액']-pt['공급가액'] if comparable else np.nan,'기록수':len(c),'전년기록수':len(p),'금액누락':missing['공급가액'],'전년금액누락':pmissing['공급가액'],'시설':mapping.get(store,''),**ef})
-    return {'vending':current.loc[current.get('매출구분',pd.Series('',index=current.index)).eq('자판기 간주매출'),'공급가액'].sum(min_count=1) if '매출구분' in current else None,'total':stats(current,complete),'prior':stats(prior,prior_complete),'monthly':monthly,'stores':pd.DataFrame(rank),'detail':detail,'categories':categories(current,prior),'products':products(current),'efficiency':efficiency(monthly),'mapping':mapping,'options':options,'complete':complete,'prior_complete':prior_complete,'strict':strict,'prior_period':(pa,pb),'missing':{f:int(current[f].isna().sum()) for f in FIELDS},'prior_missing':{f:int(prior[f].isna().sum()) for f in FIELDS},'candy_qty':s.loc[current.index.intersection(x.index[candy]),'수량'].sum(min_count=1) if len(current.index.intersection(x.index[candy])) else 0.,'unranked':int(current['모델'].eq('').sum()),'unclassified':int(current['대분류'].eq('미분류').sum())}
+    return {'vending':current.loc[current.get('매출구분',pd.Series('',index=current.index)).isin(['자판기 확정매출','자판기 간주매출']),'공급가액'].sum(min_count=1) if '매출구분' in current else None,'total':stats(current,complete),'prior':stats(prior,prior_complete),'monthly':monthly,'stores':pd.DataFrame(rank),'detail':detail,'categories':categories(current,prior),'products':products(current),'efficiency':efficiency(monthly),'mapping':mapping,'options':options,'complete':complete,'prior_complete':prior_complete,'strict':strict,'prior_period':(pa,pb),'missing':{f:int(current[f].isna().sum()) for f in FIELDS},'prior_missing':{f:int(prior[f].isna().sum()) for f in FIELDS},'candy_qty':s.loc[current.index.intersection(x.index[candy]),'수량'].sum(min_count=1) if len(current.index.intersection(x.index[candy])) else 0.,'unranked':int(current['모델'].eq('').sum()),'unclassified':int(current['대분류'].eq('미분류').sum())}

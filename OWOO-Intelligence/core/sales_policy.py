@@ -103,3 +103,28 @@ def apply_sales_policy(d,cfg,issues):
     d['sales']=s;d['vending_sales']=proxy
     d['vending_status']={'rows':len(proxy),'gross':proxy['판매표시금액'].sum(min_count=1) if len(proxy) else np.nan,'suppressed':suppressed,'unknown':unknown,'enabled':True,'coverage':valid_period,'outside':out_of_scope,'suppressed_gross':d['vending_suppressed']['판매표시금액'].sum(min_count=1),'manual_rows':int((manual&suppress).sum()),'tagged_rows':int((tagged&suppress).sum())}
     return d
+
+# User-supplied monthly cash/actual vending revenue (VAT included).
+KIMHAE_ACTUAL_2026={1:482000,2:270500,3:40500,4:23000,5:283000,6:610500,7:2766500,8:3334500,9:209000,10:64000,11:40000}
+MANUAL_VENDING_NAMES={namekey(x) for x in ('김해 자판기','자판기 매출','김해 자판기 매출','자판기 간주매출','자판기 판매','자판기 판매매출')}
+
+def actual_retail_sales(d):
+    """Retail report: actual ERP sales + known missing monthly Gimhae total.
+    Preserve normal tagged ERP sales; only identical manual aggregate rows are replaced.
+    Transfer proxy remains separate in d['sales'] for supplier analyses.
+    """
+    if 'erp_sales' not in d:return d['sales']
+    s=d['erp_sales'].copy()
+    if s.empty:return s
+    dates=pd.to_datetime(s['거래일'],errors='coerce');known=dates.dt.year.eq(2026)&dates.dt.month.isin(KIMHAE_ACTUAL_2026)
+    mf=d['manifest']
+    eligible={month for month in KIMHAE_ACTUAL_2026 if 'sales' not in d['blocked'] and coverage(mf,'판매현황',pd.Timestamp(2026,month,1),pd.Timestamp(2026,month,1)+pd.offsets.MonthEnd(0))}
+    name=s.get('품목명',pd.Series('',index=s.index)).map(namekey)
+    same=known&dates.dt.month.isin(eligible)&s['창고명'].map(kimhae_warehouse)&name.isin(MANUAL_VENDING_NAMES)&~s['내부거래']
+    s=s.loc[~same].copy();records=[]
+    for month,gross in KIMHAE_ACTUAL_2026.items():
+        start=pd.Timestamp(2026,month,1);day=start+pd.offsets.MonthEnd(0)
+        if month not in eligible:continue
+        net=round(gross/1.1)
+        records.append({'거래일':day,'창고명':'김해롯데','품목명':'김해 자판기','품목코드':'','연결품목코드':'','모델번호':'김해 자판기','대분류':'자판기','소분류':'자판기','SIZE':'','거래처명':'김해 자판기','거래처통합명':'김해 자판기','내부거래':False,'매출구분':'자판기 확정매출','수량':0.,'단가':np.nan,'공급가액':net,'부가세':gross-net,'합계':gross,'판매표시금액':gross})
+    return pd.concat([s,pd.DataFrame(records)],ignore_index=True,sort=False) if records else s.reset_index(drop=True)

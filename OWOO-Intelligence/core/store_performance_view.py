@@ -93,9 +93,9 @@ def render(d,cfg,revision,cache):
         st.caption('명칭 대응은 기본 제안이며 영업 범위 확인 필요. 영종도 수피와 스플래시베이는 별개로 유지. 동일 시설 중복 연결 시 두 매장 모두 효율 계산에서 제외.')
     if len(dr)!=2 or not stores:st.info('기간과 매장을 선택하세요.');return
     with st.spinner('매장별 종합 실적 계산 중…'):r=cache(revision,str(dr[0]),str(dr[1]),tuple(stores),exclude,tuple(sorted(pairs.items())),strict,d,cfg)
-    st.caption(f'{dr[0]} ~ {dr[1]} · {len(stores)}개 판매창고 · 판매금액 VAT 포함 · 반품 차감 · 본사 및 내부 반출 제외 · 사탕 매출 포함 · 김해롯데 자판기만 순이동 기반 간주매출 포함')
+    st.caption(f'{dr[0]} ~ {dr[1]} · {len(stores)}개 판매창고 · 판매금액 VAT 포함 · 반품 차감 · 본사 및 내부 반출 제외 · 사탕 매출 포함 · 김해롯데 자판기 2026년 1~11월 확정액 포함 · 이전 연도 확정액 미제공')
     st.subheader('01. 전체 매장 실적 Summary');full_total(r);
-    if r.get('vending') is not None:st.caption(f"김해롯데 자판기 간주매출 {won(r['vending'])} · 실매출과 다를 수 있음 · 일반 ERP 매출과 중복 제외")
+    if r.get('vending') is not None:st.caption(f"김해롯데 자판기 확정매출 {won(r['vending'])} · 2026년 1~11월 확정액 · 수량 제외 · 2025년 확정액 미제공")
     st.caption(f'사탕 제외 대상 원수량 {qty(r["candy_qty"])} · 막대사탕, 솜사탕, 롤리폴리 중량캔디 및 소분류 사탕 · 수량 제외 설정 {"켜짐" if exclude else "꺼짐"}')
     if not r['complete'] or not r['prior_complete'] or any(r['missing'].values()) or any(r['prior_missing'].values()):st.warning(f'자료 상태: 금년 금액 누락 {r["missing"]["공급가액"]:,}행 / 전년 {r["prior_missing"]["공급가액"]:,}행 · 금액 및 증감률은 확보 실적 기준 잠정치. 누락 금액은 0원으로 채우지 않음. 미등록 월은 공란.')
     st.caption('입장객 1인당 매출은 실제 구매자 객단가가 아닙니다. 월 전체 판매자료와 양수 입장객이 확보된 매장·월의 관측 매출 ÷ 입장객수입니다. 일부 금액 누락 월은 기본 잠정 포함하며 설정에서 제외할 수 있습니다. 판매가 관측되지 않는 월은 운영 상태 확인 전 효율 계산에서 제외합니다.')

@@ -73,7 +73,7 @@ try:
     config=settings();sig=signature(root)
 except Exception:
     logging.exception('OWOO settings/signature error');st.error('설정 또는 데이터 폴더 접근 오류입니다. config/settings.json 및 파일 권한을 확인하세요.');st.stop()
-revision=(str(root),sig,json.dumps(config,ensure_ascii=False,sort_keys=True),"2.0.1") # V2.0.1 data policy cache invalidation
+revision=(str(root),sig,json.dumps(config,ensure_ascii=False,sort_keys=True),"3.0.1") # V3.0.1 data policy cache invalidation
 # One shared, read-only dataset per revision. Page code must never mutate this object.
 @st.cache_resource(show_spinner=False,max_entries=1)
 def cached(path,files,config_json,policy_version):
@@ -104,7 +104,10 @@ def forecast_cached(series,year,cut):
 @st.cache_data(show_spinner=False,max_entries=4)
 def flow_cached(revision,partner,a,b,exclude,_data,_config):
     from core.supplier_flow import build_flow
-    return build_flow(_data,_config,partner,a,b,exclude)
+    r=build_flow(_data,_config,partner,a,b,exclude)
+    from core.mixed_stock import build_mixed
+    r["mixed"]=build_mixed(_data,_config,partner,a,b,exclude)
+    return r
 @st.cache_data(show_spinner=False,max_entries=3)
 def swimwear_cached(revision,a,b,stores,_data,_config):
     from core.swimwear import build_swimwear
@@ -145,12 +148,12 @@ with st.sidebar.expander('데이터 기준 및 상태',expanded=False):
     vs=d.get('vending_status',{})
     if vs.get('enabled'):
         st.caption(f'김해롯데 자판기 간주매출 전체 기간 {vs.get("rows",0):,}행 · 단가/수량 미확정 {vs.get("unknown",0):,}행 · 중복 방지 제외 {vs.get("suppressed",0):,}행')
-        st.caption('창고이동 기반 · 실매출 아님 · 현재 마스터 출고단가 적용')
+        st.caption('거래처 분석용 이동 기반 추정 · 매장 종합 실적은 2026년 1~11월 확정매출 별도 적용')
         st.caption(f'대체한 기존 ERP/수기 매출 {vs.get("suppressed_gross",float("nan")):,.0f}원 · 신규 간주매출 {vs.get("gross",float("nan")):,.0f}원 (확보 전체 기간, VAT 포함)')
         v=d.get('vending_sales',pd.DataFrame())
         if not v.empty and v['판매표시금액'].isna().any():
             st.dataframe(v.loc[v['판매표시금액'].isna(),['거래일','창고명','이동품목코드','수량','가격품목코드']],hide_index=True,use_container_width=True)
-        st.caption('김해롯데의 자판기 매출만 대체. 다른 매장은 ERP 매출 그대로 적용. 과거 판매단가 변경은 미반영.')
+        st.caption('김해롯데만 거래처용 추정. 매장 실적은 ERP 정상 판매 + 월별 확정액(812만 3,500원); 수기 합계행 중복 방지. 다른 매장은 ERP 유지.')
 if d.get('vending_status',{}).get('enabled') and (not d['vending_status'].get('coverage') or d['vending_status'].get('unknown') or d['vending_status'].get('outside')):
     st.warning('김해롯데 자판기 간주매출은 일부 이동기간/단가 검증이 필요합니다. 확인 가능한 금액만 반영하며 데이터 기준 및 상태에서 확인할 수 있습니다.')
 if not issues.empty and issues['상태'].eq('오류').any():st.warning('파일 오류 또는 기간 중복이 있습니다. 서버 로그 및 원본 파일을 확인하세요. 현재 결과는 부분 자료일 수 있습니다.')
