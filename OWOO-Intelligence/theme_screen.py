@@ -11,7 +11,7 @@ import streamlit as st
 
 from core.loader import signature, settings, ROOT
 from core.shared_runtime import load_shared, load_theme_frames, make_revision
-from core.product_flow_view import render_product_flow
+from core.executive_flow_view import render_executive
 from business_plan import render_business_plan
 from forecasting import calculate_order_recommendation, calculate_ytd_growth
 
@@ -1842,17 +1842,23 @@ with st.sidebar:
         st.session_state["month_range"] = (1, latest_sales_month)
         st.session_state["month_range_year"] = base_year
     month_range = st.slider("조회 월", 1, 12, key="month_range")
-    category_options = sorted(set(sales["유형"]) | set(purchase["유형"]))
-    selected_categories = st.multiselect(
-        "상품 유형",
-        category_options,
-        default=category_options,
-    )
-    amount_label = st.radio("금액 기준", ["합계(부가세 포함)", "공급가액"], horizontal=False)
-    amount_col = "합계" if amount_label.startswith("합계") else "공급가액"
+    if SELECTED_SCREEN != '이사님 요청사항':
+        category_options = sorted(set(sales["유형"]) | set(purchase["유형"]))
+        selected_categories = st.multiselect(
+            "상품 유형",
+            category_options,
+            default=category_options,
+        )
+        amount_label = st.radio("금액 기준", ["합계(부가세 포함)", "공급가액"], horizontal=False)
+        amount_col = "합계" if amount_label.startswith("합계") else "공급가액"
 
-    product_options = sorted(sales["품목명"].dropna().loc[lambda x: x.ne("")].unique())
-    selected_product = st.selectbox("품목 선택", ["전체"] + product_options)
+        product_options = sorted(sales["품목명"].dropna().loc[lambda x: x.ne("")].unique())
+        selected_product = st.selectbox("품목 선택", ["전체"] + product_options)
+
+    else:
+        selected_categories=category_options=sorted(set(sales['유형']) | set(purchase['유형']))
+        selected_product='전체'
+        amount_col='합계'
 
 if not selected_categories:
     st.warning("상품 유형을 하나 이상 선택해 주세요.")
@@ -1886,8 +1892,8 @@ previous_purchase_amount = float(previous_purchase[amount_col].fillna(0).sum())
 average_price = sales_amount / sales_qty if sales_qty else 0
 previous_average_price = previous_sales_amount / previous_sales_qty if previous_sales_qty else 0
 
-if SELECTED_SCREEN == '상품별 수불 분석':
-    render_product_flow(shared, cfg, base_year, tuple(month_range))
+if SELECTED_SCREEN == '이사님 요청사항':
+    render_executive(shared, cfg, base_year, tuple(month_range))
 
 if SELECTED_SCREEN == '매장 요약':
     render_store_summary_tab(sales, base_year, tuple(month_range), selected_categories, sku_filter, amount_col)
