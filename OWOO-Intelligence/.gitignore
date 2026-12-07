@@ -4,7 +4,6 @@
 *.xlsb
 *.csv
 *.parquet
-data/
 
 .venv/
 venv/
@@ -22,3 +21,13 @@ Thumbs.db
 
 !/금년도 판매_*.xlsx
 !/매입_*.xlsx
+
+# V2.4: track shared ERP raw data in the PRIVATE test repository.
+!/data/
+!/data/**/
+!/data/**/*.xls
+!/data/**/*.xlsx
+!/data/**/*.xlsm
+!/data/**/*.xlsb
+!/data/**/*.csv
+!/data/**/*.parquet
