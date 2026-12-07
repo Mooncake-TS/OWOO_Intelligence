@@ -6,6 +6,7 @@ import plotly.graph_objects as go
 from .executive_flow import (prices,selected,yearly,comparison,rankings,period,routes,snapshot,total,ok,UNRECORDED,report_sales,flow_balance)
 from .product_flow_view import render_product_flow
 from .executive_diagnosis_v26 import render_kpis, render_diagnosis
+from .executive_monthly_v263 import render_monthly
 
 
 def fmt(v,money=False):
@@ -50,8 +51,8 @@ def aggregate_stores(sc):
 
 
 def render_executive(d,cfg,year,months):
-    st.markdown('이 자료는 다음 5가지 흐름으로 정리하였습니다.')
-    st.markdown('**1. 종합 수불 흐름　→　2. 매장별 판매금액 비교　→　3. 판매 감소 매장 분석　→　4. 왜 덜 팔렸나?　→　5. 어떤 품목이 문제인가?**')
+    st.markdown('이 자료는 다음 6가지 흐름으로 정리하였습니다.')
+    st.markdown('**1. 종합 수불 흐름　→　2. 매장별 판매금액 비교　→　3. 판매 감소 매장 분석　→　4. 왜 덜 팔렸나?　→　5. 어떤 품목이 문제인가?　→　6. 월별로 얼마나 줄어들었나?**')
     m=d['master'];cats=sorted(v for v in m['대분류'].dropna().unique() if v)
     if not cats:st.warning('상품마스터에 분류가 없습니다.');return
     c=st.columns(3);cat=c[0].selectbox('대분류',cats,index=cats.index('방수팩') if '방수팩' in cats else 0,key='exec_cat');m=m[m['대분류'].eq(cat)]
@@ -82,6 +83,7 @@ def render_executive(d,cfg,year,months):
     flow(summary,year,b,partial)
     lo=pd.Timestamp(year,a,1);hi=pd.Timestamp(year,b,1)+pd.offsets.MonthEnd(0)
     render_diagnosis(st,d,x,m,cfg,year,(1,b))
+    render_monthly(st,d,x,m,year,(1,b))
     # Only one optional detail surface remains.
     with st.expander('상세 자료 조회'):
         mode=st.selectbox('확인할 자료',['선택 안 함','월별 전년 비교','매장별 배분·판매','매장별 월별 비교','품목별 순위','재고조정 상세','입고 상세','창고이동 상세','ERP 판매 상세','현재고 상세','종합 비교'],key='exec_detail_v22')

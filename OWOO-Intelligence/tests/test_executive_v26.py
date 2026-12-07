@@ -51,7 +51,7 @@ def test_v262_layout_and_six_kpis():
         assert not any(isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='caption' for n in ast.walk(tree))
     kpi=next(n for n in diag.body if isinstance(n,ast.FunctionDef) and n.name=='render_kpis')
     assert sum(isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='metric' for n in ast.walk(kpi))==6
-    assert 'TEST v2.6.2' in (root/'app.py').read_text()
+    assert 'TEST v2.6.3' in (root/'app.py').read_text()
 
 def test_v262_hq_and_raw_gap():
     d,x,cfg=fixture()
