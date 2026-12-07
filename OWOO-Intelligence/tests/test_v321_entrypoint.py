@@ -11,12 +11,12 @@ from core.supplier_flow_v321 import build_flow
 
 def test_app_callback_uses_versioned_modules():
     root=Path(__file__).resolve().parents[1]
-    source=(root/'app.py').read_text(encoding='utf-8')
+    source=(root/'intelligence_screen.py').read_text(encoding='utf-8')
     tree=ast.parse(source)
     func=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='flow_cached')
     func.decorator_list=[]
     ns={}
-    exec(compile(ast.Module(body=[func],type_ignores=[]),str(root/'app.py'),'exec'),ns)
+    exec(compile(ast.Module(body=[func],type_ignores=[]),str(root/'intelligence_screen.py'),'exec'),ns)
     assert 'grouped_scope' in inspect.signature(build_flow).parameters
     d=fixture();cfg={'hq_warehouse':'본사'}
     scopes=analysis_scopes(d['purchase'],d['master'],cfg)

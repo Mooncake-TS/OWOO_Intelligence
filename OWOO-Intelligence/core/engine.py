@@ -2,6 +2,7 @@ from __future__ import annotations
 import pandas as pd
 import numpy as np
 from .loader import clean,namekey,partnerkey,load,issue
+from .analytics import coverage
 
 
 def link(df,master):
@@ -41,8 +42,8 @@ def prepare(root,cfg,progress=None):
         for f in ['바코드','대분류','소분류']:
             n=m[f].eq('').sum()
             if n:issue(issues,'master','',f+' 공란','공란 품목 수',int(n))
-    for i,k in enumerate(('purchase','sales','transfer','self_use','disposal','stock')):
-        if progress:progress(.78+.20*i/6,f'상품 연결 및 거래 분류 · {i+1}/6')
+    for i,k in enumerate(('purchase','sales','transfer','self_use','disposal','stock','adjustment')):
+        if progress:progress(.78+.20*i/7,f'상품 연결 및 거래 분류 · {i+1}/7')
         d[k]=link(d[k],m);x=d[k]
         if x.empty:continue
         for col in ('창고명','출고창고명','입고창고명'):
@@ -94,7 +95,7 @@ def reconcile(d,cfg):
     for a,b in zip(days,days[1:]):
         s0=s.loc[s['기준일'].eq(a)];s1=s.loc[s['기준일'].eq(b)];w0=set(s0['창고명']);w1=set(s1['창고명'])
         def tx(k):
-            x=d[k];return x.loc[x['거래일'].gt(a)&x['거래일'].le(b)]
+            x=d.get('erp_sales',d['sales']) if k=='sales' else d.get(k,pd.DataFrame());return x.loc[x['거래일'].gt(a)&x['거래일'].le(b)] if not x.empty else x
         def group(x,col='수량'):return x.groupby('품목코드')[col].sum(min_count=1)
         parts={'기초':group(s0,'재고수량'),'기말':group(s1,'재고수량')}
         for k,label in [('purchase','조달'),('sales','반출'),('self_use','자가사용'),('disposal','폐기')]:
@@ -102,6 +103,11 @@ def reconcile(d,cfg):
             if k=='purchase' and hq in excluded:x=x.iloc[:0]
             if '창고명' in x:x=x.loc[~x['창고명'].isin(excluded)]
             x['품목코드']=x['연결품목코드'];x=x[x['품목코드'].ne('')];parts[label]=group(x)
+        adj=tx('adjustment');
+        if not adj.empty:
+            adj=adj.loc[~adj['창고명'].isin(excluded)].copy();adj['품목코드']=adj['연결품목코드'];parts['재고조정']=group(adj[adj['품목코드'].ne('')])
+        else:parts['재고조정']=pd.Series(dtype=float)
         t=tx('transfer').copy();t['품목코드']=t['연결품목코드'];t=t[t['품목코드'].ne('')];f=~t['출고창고명'].isin(excluded);to=~t['입고창고명'].isin(excluded)
-        parts['이동입고']=group(t[to]);parts['이동출고']=group(t[f]);r=pd.DataFrame(parts).fillna(0);r['계산기말']=r['기초']+r['조달']-r['반출']-r['자가사용']-r['폐기']+r['이동입고']-r['이동출고'];r['차이']=r['기말']-r['계산기말'];r['시작']=a;r['종료']=b;r['창고구성변동']=w0!=w1;r['판정']='잠정 · 미연결/범위/기간 검토';rows.append(r.reset_index(names='품목코드'))
+        parts['이동입고']=group(t[to]);parts['이동출고']=group(t[f]);r=pd.DataFrame(parts).fillna(0);r['계산기말']=r['기초']+r['조달']-r['반출']-r['자가사용']-r['폐기']+r['재고조정']+r['이동입고']-r['이동출고'];r['차이']=r['기말']-r['계산기말'];r['시작']=a;r['종료']=b;r['창고구성변동']=w0!=w1
+        r['조정조회확인']=coverage(d['manifest'],'재고조정',pd.Timestamp(a)+pd.Timedelta(days=1),b) if 'manifest' in d else False; r['판정']='잠정 · 미연결/범위/기간/조정자료 검토';rows.append(r.reset_index(names='품목코드'))
     return pd.concat(rows,ignore_index=True) if rows else pd.DataFrame()

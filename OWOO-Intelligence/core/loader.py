@@ -6,8 +6,8 @@ import pandas as pd
 from openpyxl import load_workbook
 
 ROOT=Path(__file__).resolve().parents[1]
-FOLDERS={"master":"상품마스터","purchase":"매입현황","sales":"판매현황","stock":"재고현황","transfer":"창고이동","self_use":"자가사용","disposal":"폐기현황","visitors":"입장객"}
-REQ={"master":{"품목코드","품목명","바코드","대분류","소분류"},"purchase":{"일자-No.","품목코드","수량","공급가액","거래처명"},"sales":{"일자-No.","거래처명","창고명","수량","공급가액","바코드"},"stock":{"품목코드","바코드","합계","출고단가"},"transfer":{"일자-No.","품목코드","출고창고명","입고창고명","수량"},"self_use":{"일자-No.","바코드","창고명","수량"},"disposal":{"일자-No.","품목코드","수량"}}
+FOLDERS={"master":"상품마스터","purchase":"매입현황","sales":"판매현황","stock":"재고현황","transfer":"창고이동","self_use":"자가사용","disposal":"폐기현황","visitors":"입장객","adjustment":"재고조정"}
+REQ={"master":{"품목코드","품목명","바코드","대분류","소분류"},"purchase":{"일자-No.","품목코드","수량","공급가액","거래처명"},"sales":{"일자-No.","거래처명","창고명","수량","공급가액","바코드"},"stock":{"품목코드","바코드","합계","출고단가"},"transfer":{"일자-No.","품목코드","출고창고명","입고창고명","수량"},"self_use":{"일자-No.","바코드","창고명","수량"},"disposal":{"일자-No.","품목코드","수량"},"adjustment":{"일자-No.","품목코드","창고명","조정수량"}}
 DATE_RE=re.compile(r'(?<!\d)(\d{4})[./-](\d{1,2})[./-](\d{1,2})(?!\d)')
 
 def clean(v):
@@ -93,6 +93,9 @@ def parse_table(rows,k,p,sheet,issues):
     df=pd.DataFrame([[clean(r[i]) if i<len(r) else '' for i in pos] for r in rows[found+1:]],columns=cols)
     df['원본행']=range(found+2,found+2+len(df));df['원본파일']=p.name;df['시트']=sheet
     title=' '.join(clean(v) for r in rows[:found] for v in r)
+    if k=='adjustment':
+        df['일자-No.']=df['일자-No.'].str.replace(r'^(\d{2})(?=[./-])',r'20\1',regex=True)
+        df['수량']=df['조정수량']
     if k not in ('master','stock'):
         slip=df['일자-No.'].str.fullmatch(r'20\d{2}[./-]\d{1,2}[./-]\d{1,2}\s*-\s*\d+'); date_text=df['일자-No.'].where(slip,'').str.extract(r'^(20\d{2}[./-]\d{1,2}[./-]\d{1,2})',expand=False).fillna(''); df['거래일']=pd.to_datetime(date_text.map({v:as_date(v) for v in date_text.unique()})); valid=df['거래일'].notna()
         bad=~valid & df['일자-No.'].ne('') & ~df['일자-No.'].str.contains(r'합계|소계|출력|오전|오후|총계|\s계$',regex=True)
@@ -104,7 +107,7 @@ def parse_table(rows,k,p,sheet,issues):
         for c in ('모델번호','COLOR','SIZE','기존 분류'):
             if c not in df:df[c]=''
     if k!='stock':
-        for c in ['수량','단가','공급가액','부가세','합계','입고단가','출고단가','금액','금액(수량*입고단가)']:
+        for c in ['수량','단가','공급가액','부가세','합계','입고단가','출고단가','금액','금액(수량*입고단가)','조정수량','장부수량','실사수량']:
             if c in df:
                 n=number(df[c]);bad=n.isna() & df[c].ne('') & df[c].ne('-')
                 if bad.any():issue(issues,k,p.name,'숫자해석불가',c,int(bad.sum()))
@@ -159,7 +162,7 @@ def visitor_table(rows,p,sheet):
 def load(root,progress=None):
     groups=discover(root);total_files=sum(map(len,groups.values()));processed=0;issues=[];manifest=[];frames={k:[] for k in FOLDERS};totals=[];periods={k:[] for k in FOLDERS};stock_seen=set()
     for k,paths in groups.items():
-        if not paths:issue(issues,k,'','파일누락','자료 폴더에 CSV/XLSX 없음',severity='오류');continue
+        if not paths:issue(issues,k,'','파일누락','자료 폴더에 CSV/XLSX 없음',severity='주의' if k=='adjustment' else '오류');continue
         if k=='master' and len(paths)!=1:
             issue(issues,k,'','마스터복수','최신 상품마스터 1개만 남겨주세요',len(paths),'오류');continue
         for p in paths:
