@@ -51,7 +51,7 @@ def test_v262_layout_and_six_kpis():
         assert not any(isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='caption' for n in ast.walk(tree))
     kpi=next(n for n in diag.body if isinstance(n,ast.FunctionDef) and n.name=='render_kpis')
     assert sum(isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='metric' for n in ast.walk(kpi))==6
-    assert 'TEST v2.6.3' in (root/'app.py').read_text()
+    assert 'TEST v2.6.4' in (root/'app.py').read_text()
 
 def test_v262_hq_and_raw_gap():
     d,x,cfg=fixture()
@@ -67,3 +67,17 @@ def test_v262_hq_and_raw_gap():
     assert r.loc['HQ','금년 매입']==100
     assert r.loc['HQ','금년 계산재고']==10
     assert r.loc['HQ','금년 재고차이']==-10
+
+
+def test_v264_waterfall_and_order():
+    from core.executive_diagnosis_v26 import visitor_waterfall
+    for v in ({'pq':9167,'cq':5189,'traffic':-699.23,'efficiency':-3278.77}, {'pq':100,'cq':120,'traffic':-10,'efficiency':30}, {'pq':100,'cq':75,'traffic':20,'efficiency':-45}):
+        fig=visitor_waterfall(v,2026)
+        assert len(fig.data)==4 and len(fig.layout.shapes)==3
+        assert fig.data[0].base[0]==0 and fig.data[3].base[0]==0
+        assert fig.data[0].y[0]==v['pq'] and fig.data[3].y[0]==v['cq']
+        assert abs(fig.data[1].y[0]-abs(v['traffic']))<1e-8
+        assert abs(fig.data[2].y[0]-abs(v['efficiency']))<1e-8
+        assert list(fig.layout.xaxis.ticktext)[1:3]==['입장객<br>변화분','고객당 판매<br>변화분']
+    data=pd.DataFrame({'항목':['입장객 변화분','고객당 판매 변화분'],'증감':[-699,-3279]})
+    assert list(delta_chart(data,'항목','증감','개',sort=False).data[0].y)==data['항목'].tolist()

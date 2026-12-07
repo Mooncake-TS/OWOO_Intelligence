@@ -102,8 +102,9 @@ def product_ranking(d,x,m,year,months,hq,store=None):
     r['항목']=r['품목명'].fillna('').astype(str)+' · '+r['품목코드'].astype(str)
     return r
 
-def delta_chart(z,label,value,unit):
-    z=z.dropna(subset=[value]).sort_values(value).copy()
+def delta_chart(z,label,value,unit,sort=True):
+    z=z.dropna(subset=[value]).copy()
+    if sort:z=z.sort_values(value)
     fig=go.Figure(go.Bar(x=z[value],y=z[label],orientation='h',marker_color=[RED if v<0 else GREEN for v in z[value]],text=[f'{v:+,.0f}{unit}' for v in z[value]],textposition='outside',cliponaxis=False,hovertemplate='%{y}<br>%{x:+,.0f}'+unit+'<extra></extra>'))
     fig.add_vline(x=0,line_color='#94A3B8',line_width=1)
     a=min(0,z[value].min()) if len(z) else 0;b=max(0,z[value].max()) if len(z) else 0;span=max(b-a,1)
@@ -111,6 +112,52 @@ def delta_chart(z,label,value,unit):
     fig.update_yaxes(autorange='reversed',automargin=True)
     fig.update_layout(template='plotly_white',height=max(280,90+len(z)*34),margin=dict(l=8,r=8,t=12,b=15),paper_bgcolor='rgba(0,0,0,0)',plot_bgcolor='rgba(0,0,0,0)',font=dict(size=12,color='#24354B'))
     return fig
+
+def visitor_waterfall(v,year):
+    """Four steps with signed floating bars; the final total is anchored at zero."""
+    labels=[f'{year-1}년 판매수량','입장객 변화분','고객당 판매 변화분',f'{year}년 판매수량']
+    vals=[v['pq'],v['traffic'],v['efficiency'],v['cq']]
+    starts=[0,v['pq'],v['pq']+v['traffic'],0]
+    ends=[v['pq'],v['pq']+v['traffic'],v['cq'],v['cq']]
+    colors=[GREY,RED if vals[1]<0 else GREEN,RED if vals[2]<0 else GREEN,BLUE]
+    fig=go.Figure()
+    for i,(label,value,start,end,color) in enumerate(zip(labels,vals,starts,ends,colors)):
+        fig.add_trace(go.Bar(x=[i],y=[abs(end-start)],base=[min(start,end)],width=.68,marker_color=color,showlegend=False,customdata=[value],hovertemplate=label+'<br>%{customdata:,.2f}개<extra></extra>'))
+        text=f'{value:+,.0f}개' if i in (1,2) else f'{value:,.0f}개'
+        fig.add_annotation(x=i,y=max(start,end),text='<b>'+text+'</b>',showarrow=False,yshift=15,font=dict(size=17,color=('#B91C1C' if value<0 else '#047857') if i in (1,2) else '#24354B'))
+        if i<3:fig.add_shape(type='line',x0=i+.34,x1=i+1-.34,y0=end,y1=end,line=dict(color='#94A3B8',dash='dot',width=2))
+    lo=min(0,*starts,*ends);hi=max(0,*starts,*ends);span=max(hi-lo,1)
+    fig.update_xaxes(tickmode='array',tickvals=list(range(4)),ticktext=[labels[0].replace(' 판매','<br>판매'),'입장객<br>변화분','고객당 판매<br>변화분',labels[3].replace(' 판매','<br>판매')],range=[-.55,3.55],fixedrange=True)
+    fig.update_yaxes(range=[lo-.05*span,hi+.23*span],showticklabels=False,gridcolor='#E2E8F0',zeroline=True,zerolinecolor='#CBD5E1',fixedrange=True)
+    fig.update_layout(template='plotly_white',height=365,margin=dict(l=12,r=12,t=28,b=60),paper_bgcolor='rgba(0,0,0,0)',plot_bgcolor='rgba(0,0,0,0)',font=dict(size=13,color='#24354B'),barmode='overlay')
+    return fig
+
+
+def render_visitor_detail(st,v,year):
+    pv,cv,pq,cq=(v[k] for k in ('pv','cv','pq','cq'))
+    traffic,eff=v['traffic'],v['efficiency'];total=cq-pq
+    st.markdown(f'**판매수량 차이분석 | 입장객 자료가 일치하는 {v["months"]}개월**')
+    c=st.columns(3)
+    c[0].metric(f'{year-1}년 비교 판매수량',fmt(pq))
+    c[1].metric(f'{year}년 비교 판매수량',fmt(cq))
+    c[2].metric('판매수량 증감',fmt(total),delta(cq,pq))
+    c=st.columns(2)
+    c[0].metric('입장객',fmt(cv,'명'),delta(cv,pv,'명'))
+    c[1].metric('입장객 천 명당 판매',f"{v['cr']:,.1f}개",f"{v['cr']-v['pr']:+,.1f}개")
+    effects=pd.DataFrame({'항목':['입장객 변화분','고객당 판매 변화분'],'증감':[traffic,eff]})
+    st.plotly_chart(delta_chart(effects,'항목','증감','개',sort=False),width='stretch',theme=None,key='exec_v26_visitor',config={'displayModeBar':False})
+    st.plotly_chart(visitor_waterfall(v,year),width='stretch',theme=None,key='exec_v264_waterfall',config={'displayModeBar':False})
+    st.markdown('**① 입장객 변화분**')
+    st.markdown('입장객 증감 × 전년 고객당 판매량')
+    st.markdown(f'({cv:,.0f} − {pv:,.0f}) × ({pq:,.0f} ÷ {pv:,.0f}) = **{traffic:+,.0f}개**')
+    st.markdown('**② 고객당 판매 변화분**')
+    st.markdown('고객당 판매량 증감 × 금년 입장객')
+    st.markdown(f'(({cq:,.0f} ÷ {cv:,.0f}) − ({pq:,.0f} ÷ {pv:,.0f})) × {cv:,.0f} = **{eff:+,.0f}개**')
+    st.markdown(f'**합계: {traffic:+,.0f}개 + ({eff:+,.0f}개) = {total:+,.0f}개**' if round(traffic)+round(eff)==round(total) else f'**전체 판매수량 증감: {total:+,.0f}개** (각 변화분은 반올림 표시)')
+    if total<0 and traffic<=0 and eff<=0:
+        st.markdown(f'전체 판매 감소 중 입장객 변화분 **{traffic/total*100:.1f}%**, 고객당 판매 변화분 **{eff/total*100:.1f}%**')
+    st.markdown('고객당 판매 변화분은 입장객 변화만으로 설명되지 않는 판매 증감입니다. 공급량·품목 구성 등 추가 확인이 필요합니다.')
+
 
 def fmt(v,unit='개'):
     return '—' if pd.isna(v) else f'{v:,.0f}{unit}'
@@ -148,6 +195,14 @@ def render_diagnosis(st,d,x,m,cfg,year,months):
     if names:
         default=comparable.sort_values('ERP 판매 증감')['매장'].iloc[0] if not comparable.empty else names[0]
         store=st.selectbox('분석 매장',names,index=names.index(default),key='exec_v26_store');r=z.set_index('매장').loc[store]
+        st.markdown(f'**{a}–{b}월 누적 판매수량 비교**')
+        c=st.columns(3)
+        prior,now=r['전년 판매'],r['금년 판매']
+        comparable_qty=not UNRECORDED(store) and pd.notna(prior) and pd.notna(now)
+        c[0].metric(f'{year-1}년 판매수량',fmt(prior))
+        c[1].metric(f'{year}년 판매수량',fmt(now))
+        c[2].metric('전년 대비 증감',fmt(now-prior) if comparable_qty else '—',delta(now,prior) if comparable_qty else None)
+        if UNRECORDED(store):st.markdown('조정판매 확인분 기준 · 전년 동등 비교 불가')
         c=st.columns(3)
         c[0].metric('확인 판매수량',fmt(r['금년 판매']),delta(r['금년 판매'],r['전년 판매']) if not UNRECORDED(store) else None)
         c[1].metric('본사 공급수량',fmt(r['금년 본사공급']),delta(r['금년 본사공급'],r['전년 본사공급']))
@@ -176,9 +231,9 @@ def render_diagnosis(st,d,x,m,cfg,year,months):
             st.markdown('**수불 차이 산출 불가:** 일부 수불 자료 또는 재고 스냅샷 미확인')
         v=visitor_effect(d,x,cfg,store,year,months,names)
         if v:
-            c=st.columns(2);c[0].metric(f'입장객 (동일 {v["months"]}개월)',fmt(v['cv'],'명'),delta(v['cv'],v['pv'],'명'));c[1].metric('입장객 천 명당 판매',f"{v['cr']:,.1f}개",f"{v['cr']-v['pr']:+,.1f}개")
-            effects=pd.DataFrame({'항목':['입장객 변화분','고객당 판매 변화분'],'증감':[v['traffic'],v['efficiency']]})
-            st.plotly_chart(delta_chart(effects,'항목','증감','개'),width='stretch',theme=None,key='exec_v26_visitor',config={'displayModeBar':False})
+            render_visitor_detail(st,v,year)
+        else:
+            st.markdown('입장객 변화분과 고객당 판매 변화분은 비교 가능한 입장객·ERP 판매자료가 없어 산출하지 않습니다.')
         if not UNRECORDED(store) and pd.notna(r['금년 판매']) and pd.notna(r['전년 판매']) and r['금년 판매']<r['전년 판매']:
             notes=[]
             if v and v['cv']<v['pv']:notes.append('대응월 입장객 감소')
