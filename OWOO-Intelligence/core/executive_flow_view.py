@@ -3,8 +3,9 @@ import pandas as pd
 import numpy as np
 import streamlit as st
 import plotly.graph_objects as go
-from .executive_flow import (prices,selected,yearly,comparison,rankings,period,routes,snapshot,total,ok,UNRECORDED)
+from .executive_flow import (prices,selected,yearly,comparison,rankings,period,routes,snapshot,total,ok,UNRECORDED,report_sales,flow_balance)
 from .product_flow_view import render_product_flow
+from .executive_flow_charts import render_warehouse_and_monthly
 
 
 def fmt(v,money=False):
@@ -17,8 +18,8 @@ def table(x,key):
     st.download_button('CSV 다운로드',x.to_csv(index=False).encode('utf-8-sig'),key+'.csv',key='exec_'+key)
 
 
-def flow(a,y,mo):
-    fig=go.Figure();fig.update_xaxes(visible=False,range=[0,1]);fig.update_yaxes(visible=False,range=[0,1]);fig.update_layout(template='plotly_white',height=470,margin=dict(l=8,r=8,t=8,b=8),paper_bgcolor='rgba(0,0,0,0)',plot_bgcolor='rgba(0,0,0,0)')
+def flow(a,y,mo,partial=()):
+    fig=go.Figure();fig.update_xaxes(visible=False,range=[0,1]);fig.update_yaxes(visible=False,range=[0,1]);fig.update_layout(template='plotly_white',height=500,margin=dict(l=8,r=8,t=8,b=8),paper_bgcolor='rgba(0,0,0,0)',plot_bgcolor='rgba(0,0,0,0)')
     def box(x,z,w,h,title,lines,fill='#F0F4F9',fg='#24354B'):
         fig.add_shape(type='rect',x0=x-w/2,x1=x+w/2,y0=z-h/2,y1=z+h/2,fillcolor=fill,line=dict(color='#CBD5E1',width=1))
         fig.add_annotation(x=x,y=z,text='<b>'+title+'</b><br>'+ '<br>'.join(lines),showarrow=False,font=dict(size=13,color=fg),align='center')
@@ -26,9 +27,14 @@ def flow(a,y,mo):
     f=lambda k:fmt(a[k]);m=lambda k:fmt(a[k],True)
     box(.24,.88,.43,.19,'연초 기초재고',[f('기초재고'),m('기초 참고원가')]);box(.76,.88,.43,.19,'당기 매입',[f('매입'),m('실제 매입액')]);arrow(.24,.785,.43,.69);arrow(.76,.785,.57,.69)
     box(.5,.59,.55,.19,'판매가능상품',[f('판매가능수량'),m('판매가능원가(참고)')],'#2563EB','#FFFFFF');arrow(.4,.495,.23,.365);arrow(.6,.495,.77,.365)
-    box(.23,.27,.43,.21,'판매수량 (조정 포함)',[f('판매(조정포함)'),'ERP 매출 '+m('ERP 매출액')],'#ECFDF5','#0F766E');box(.77,.27,.43,.21,f'{mo}월 말 전산재고',[f('기말재고'),m('기말 참고원가')]);
+    box(.23,.27,.43,.21,'판매수량 (확인분)' if partial else '판매수량 (조정 포함)',[f('판매(조정포함)'),'ERP 매출 '+m('ERP 매출액')],'#ECFDF5','#0F766E');box(.77,.27,.43,.21,f'{mo}월 말 전산재고',[f('기말재고'),m('기말 참고원가')]);
     fig.add_annotation(x=.5,y=.075,showarrow=False,text='조정판매 '+f('조정판매')+' · 기타 재고조정 '+f('조정(판매제외)')+'<br>자가사용 '+f('자가사용')+' · 폐기 '+f('폐기')+' · 기준일 차이 별도 검증',font=dict(size=11,color='#64748B'))
     st.plotly_chart(fig,width='stretch',theme=None,key='exec_flow')
+    gap,residual=flow_balance(a)
+    signed=lambda v: '산출 불가' if pd.isna(v) else f'{v:+,.0f}개' if v else '0개'
+    note=' (확인된 판매분 기준 · 잠정)' if partial else ''
+    st.caption(f'수량 차이{note}: 판매가능수량 − 판매수량 − {mo}월 말 전산재고 = {signed(gap)} · 일반 재고조정·자가사용·폐기 반영 후 = {signed(residual)}')
+    if partial:st.caption('판매 자료 일부 미확인: '+', '.join(partial)+' · 확인 가능한 수량만 표시하며 전년 비교 기준은 변경하지 않습니다.')
     c=st.columns(3);c[0].metric('본사 → 매장 공급(순량)',f('본사→매장'));c[0].caption(m('본사→매장 참고원가')+' 참고원가');c[1].metric('본사 잔량',f('본사 기말'));c[2].metric('본사 외 잔량',f('매장 기말'))
     st.caption('창고이동은 내부 물류이며 판매나 전사 재고 차감으로 중복 처리하지 않습니다.')
 
@@ -66,7 +72,8 @@ def render_executive(d,cfg,year,months):
     ref=prices(m,1.1 if vat.startswith('VAT 제외') else 1);x=selected(d,set(m['품목코드']),ref);hq=cfg['hq_warehouse'];a,b=months
     st.caption(f'{len(m):,}개 품목 · 종합 흐름 1~{b}월 / 상세 {a}~{b}월 · ERP 합계(VAT 포함), 매입액 미기재 제외, 수량 유지. 재고 원가는 최신 마스터 기준 참고 평가이며 FIFO 확정원가가 아닙니다.')
     cur=yearly(d,x,year,b,hq);prev=yearly(d,x,year-1,b,hq)
-    st.subheader('종합 수불 흐름');flow(cur,year,b)
+    sales_report,partial=report_sales(d,x,year,b,cur)
+    st.subheader('종합 수불 흐름');flow({**cur,**sales_report},year,b,partial)
     c=st.columns(3);delta=cur['ERP 판매']-prev['ERP 판매'];rate=(cur['ERP 판매']/prev['ERP 판매']-1)*100 if prev['ERP 판매']>0 else np.nan
     c[0].metric('전년 ERP 판매',fmt(prev['ERP 판매']));c[1].metric('금년 ERP 판매',fmt(cur['ERP 판매']),delta=None if pd.isna(rate) else f'{delta:+,.0f}개 ({rate:+.1f}%)');c[2].metric('금년 조정판매',fmt(cur['조정판매']))
     st.caption('소노캄·웰리힐리는 재고조정 감소분만 판매 추정으로 반영합니다. 증가 조정은 기타 재고조정에 남깁니다. 실제 판매월·매출액은 미확인입니다. 전년 조정자료가 없는 경우 ERP 판매끼리만 비교합니다.')
@@ -80,7 +87,8 @@ def render_executive(d,cfg,year,months):
                 v=proxy[proxy['창고명'].eq(w)] if not proxy.empty else proxy
                 dates=', '.join(z['거래일'].dt.strftime('%m/%d').drop_duplicates().sort_values());lines.append(f'{w} {dates}: {fmt(total(v,"수량"))}')
             st.caption('조정 기록: '+' · '.join(lines)+' (조정일 기준, 이후 판매 미확인)')
-    # Only one detail surface; no new charts until design is agreed.
+    render_warehouse_and_monthly(st,d,x,year,b,hq,{**cur,**sales_report})
+    # Only one optional detail surface remains.
     st.subheader('상세 분석')
     mode=st.selectbox('확인할 자료',['선택 안 함','월별 전년 비교','매장별 배분·판매','매장별 월별 비교','품목별 순위','재고조정 상세','입고 상세','창고이동 상세','ERP 판매 상세','현재고 상세','종합 비교'],key='exec_detail_v22')
     if mode=='월별 전년 비교':

@@ -6,6 +6,7 @@ from .loader import FOLDERS
 
 CODE='연결품목코드'
 UNRECORDED=lambda v: '웰리힐리' in str(v) or '소노캄' in str(v)
+EXEC_WAREHOUSE_ALIASES={'인스파이어 스플래쉬베이':'인스파이어 스플래시베이'}
 
 def period(x,lo,hi):
     return x.loc[x['거래일'].between(lo,hi)] if '거래일' in x else x.iloc[:0]
@@ -35,6 +36,8 @@ def selected(d,codes,ref):
     for k in ('purchase','transfer','adjustment','self_use','disposal','stock','sales'):
         x=d.get('erp_sales',d.get(k,pd.DataFrame())) if k=='sales' else d.get(k,pd.DataFrame())
         x=x.loc[x[CODE].isin(codes)].copy() if CODE in x else x.iloc[:0].copy()
+        for c in ('창고명','출고창고명','입고창고명'):
+            if c in x:x[c]=x[c].replace(EXEC_WAREHOUSE_ALIASES)
         if k in ('sales','purchase'):
             g=pd.to_numeric(x.get('합계',pd.Series(np.nan,index=x.index)),errors='coerce')
             n=pd.to_numeric(x.get('공급가액',pd.Series(np.nan,index=x.index)),errors='coerce')
@@ -97,6 +100,31 @@ def yearly(d,x,y,endmonth,hq):
     elif end.empty:a.update({'본사 기말':0,'매장 기말':0})
     else:a.update({'본사 기말':total(end[end['창고명'].eq(hq)],'재고수량'),'매장 기말':total(end[~end['창고명'].eq(hq)],'재고수량')})
     return a
+
+def report_sales(d,x,year,endmonth,a):
+    """Display observed quantities if period coverage is incomplete, never impute missing rows."""
+    lo=pd.Timestamp(year,1,1);hi=pd.Timestamp(year,endmonth,1)+pd.offsets.MonthEnd(0)
+    values={};partial=[]
+    for label,key,source in [('ERP 판매','sales','sales'),('조정판매','proxy_sales','adjustment')]:
+        v=a[label]
+        if pd.isna(v):
+            z=period(x[key],lo,hi)
+            if source not in d.get('blocked',set()) and '수량' in z and z['수량'].notna().any():
+                v=float(z['수량'].sum(min_count=1))
+            partial.append(label)
+        values[label]=v
+    known=[v for v in values.values() if pd.notna(v)]
+    values['판매(조정포함)']=sum(known) if known else np.nan
+    return values,partial
+
+
+def flow_balance(a,sales=None):
+    """Positive gap means calculated inventory exceeds recorded inventory."""
+    sales=a['판매(조정포함)'] if sales is None else sales
+    gap=a['판매가능수량']-sales-a['기말재고']
+    residual=gap+a['조정(판매제외)']-a['자가사용']-a['폐기']
+    return gap,residual
+
 
 def comparison(d,x,year,months,hq,stores=False):
     out,back,other=routes(x['transfer'],hq);s=x['sales'];t=x['transfer'];p=x['purchase'];adj=x['adjustment'];su=x['self_use']
@@ -172,3 +200,78 @@ def rankings(d,x,master,y,months,hq,store=None):
     if end is not None:m['기말 원가 누락행']=(end.groupby(CODE)['참고원가'].apply(lambda s:s.isna().sum()) if not end.empty else pd.Series(dtype=float)).reindex(m.index,fill_value=0)
     m['판매 증감']=m['금년 판매']-m['전년 판매'];m['판매 증감률(%)']=(m['금년 판매']/m['전년 판매'].where(m['전년 판매'].gt(0))-1)*100
     return m.reset_index()
+
+
+def warehouse_flow(d,x,year,endmonth,hq):
+    """YTD warehouse lanes; transfers are signed records, never added to enterprise stock.
+    Purchases without a warehouse column are assigned to HQ under the stated business rule.
+    Missing snapshot/coverage remains unknown; observed partial transactions are kept separately.
+    """
+    lo=pd.Timestamp(year,1,1);hi=pd.Timestamp(year,endmonth,1)+pd.offsets.MonthEnd(0)
+    opening=snapshot(d,x['stock'],lo);closing=snapshot(d,x['stock'],hi)
+    frames={k:period(x[k],lo,hi).copy() for k in ('purchase','transfer','sales','proxy_sales','other_adjustment','adjustment')}
+    p=frames['purchase'];assumed='창고명' not in p or p['창고명'].fillna('').eq('').any()
+    def wh(s):return s.fillna('').astype(str).replace('', '창고 미기재')
+    for k,f in frames.items():
+        for c in ('창고명','출고창고명','입고창고명'):
+            if c in f:
+                f[c]=f[c].fillna('').replace('',hq) if k=='purchase' else wh(f[c])
+    if '창고명' not in p:p['창고명']=hq
+    def cleanstock(f):
+        if f is None:return None
+        f=f.copy()
+        if '창고명' in f:f['창고명']=wh(f['창고명'])
+        return f
+    opening=cleanstock(opening);closing=cleanstock(closing)
+    t=frames['transfer'];direct=routes(t,hq)[0]
+    complete={k:ok(d,k,lo,hi) for k in ('purchase','transfer','sales','adjustment')}
+    names={hq}
+    for f in list(frames.values())+[opening,closing]:
+        if f is None:continue
+        for c in ('창고명','출고창고명','입고창고명'):
+            if c in f:names.update(f[c].dropna().unique())
+    def val(f,c,w,q='수량',covered=True):
+        if f is None:return np.nan
+        z=f[f[c].eq(w)] if c in f else f.iloc[:0]
+        if z.empty:return 0. if covered else np.nan
+        return float(z[q].sum(min_count=1)) if q in z else np.nan
+    def group(f,c,q='수량',covered=True):
+        return {w:val(f,c,w,q,covered) for w in names}
+    opening_q=group(opening,'창고명','재고수량');closing_q=group(closing,'창고명','재고수량')
+    buys=group(p,'창고명',covered=complete['purchase']);supply=group(direct,'입고창고명',covered=complete['transfer']);inc=group(t,'입고창고명',covered=complete['transfer']);out=group(t,'출고창고명',covered=complete['transfer'])
+    sales=group(frames['sales'],'창고명',covered=complete['sales']);proxy=group(frames['proxy_sales'],'창고명',covered=complete['adjustment']);adj=group(frames['other_adjustment'],'창고명',covered=complete['adjustment'])
+    rows=[]
+    for w in names:
+        known=[v for v in (sales[w],proxy[w]) if pd.notna(v)]
+        combined=sum(known) if known else np.nan
+        if UNRECORDED(w) and pd.isna(proxy[w]) and (pd.isna(sales[w]) or sales[w]==0):combined=np.nan
+        rows.append({'창고':w,'기초재고':opening_q[w],'매입':buys[w],'본사공급':supply[w],
+                     '이동입고':inc[w],'이동출고':out[w],'ERP 판매':sales[w],'조정판매':proxy[w],
+                     '판매':combined,'기타 재고조정':adj[w],'기말재고':closing_q[w]})
+    z=pd.DataFrame(rows)
+    cols=['기초재고','매입','본사공급','이동입고','이동출고','ERP 판매','조정판매','기타 재고조정','기말재고']
+    # Do not clutter the chart with warehouses represented only by sparse zero sentinels.
+    active=z[cols].fillna(0).ne(0).any(axis=1)|z['창고'].eq(hq)
+    z=z.loc[active].copy();z['_hq']=z['창고'].eq(hq)
+    z=z.sort_values(['_hq','본사공급','판매','창고'],ascending=[False,False,False,True],na_position='last').drop(columns='_hq').reset_index(drop=True)
+    return z,{'complete':complete,'purchase_assumed_hq':bool(assumed),'opening_available':opening is not None,'closing_available':closing is not None}
+
+
+def monthly_sales_chart_data(d,x,year,endmonth):
+    """Observed ERP vs ERP, with adjustment proxy as a separate series; missing != zero."""
+    rows=[]
+    for mo in range(1,endmonth+1):
+        r={'월':mo}
+        for y,prefix in ((year-1,'전년'),(year,'금년')):
+            lo=pd.Timestamp(y,mo,1);hi=lo+pd.offsets.MonthEnd(0)
+            for key,kind,label in (('sales','sales','ERP'),('proxy_sales','adjustment','조정판매')):
+                f=period(x[key],lo,hi);covered=ok(d,kind,lo,hi);blocked=kind in d.get('blocked',set())
+                if blocked:v=np.nan
+                elif f.empty:v=0. if covered else np.nan
+                else:v=float(f['수량'].sum(min_count=1)) if '수량' in f else np.nan
+                valid=covered and (f.empty or ('수량' in f and f['수량'].notna().all())) and not blocked
+                r[prefix+' '+label]=v;r[prefix+' '+label+' 완전']=bool(valid)
+        a,b=r['전년 ERP'],r['금년 ERP'];comparable=r['전년 ERP 완전'] and r['금년 ERP 완전'] and pd.notna(a) and pd.notna(b)
+        r['ERP 증감']=b-a if comparable else np.nan;r['ERP 증감률(%)']=(b/a-1)*100 if comparable and a>0 else np.nan
+        rows.append(r)
+    return pd.DataFrame(rows)
