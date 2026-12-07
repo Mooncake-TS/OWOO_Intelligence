@@ -27,3 +27,43 @@ def test_v26_route():
     assert any(isinstance(n,ast.ImportFrom) and n.module=='core.executive_view_v26' for n in ast.walk(theme))
     view=(root/'core/executive_view_v26.py').read_text();assert 'render_diagnosis(st,d,x,m,cfg,year,(1,b))' in view and 'render_sales_comparisons' not in view
     assert 'TEST v2.6' in (root/'app.py').read_text()
+
+def test_store_adjustment_reconciliation():
+    d,x,cfg=fixture()
+    d['manifest']=pd.concat([d['manifest'],pd.DataFrame([{'자료':k,'상태':'읽음','조회시작':pd.Timestamp(2026,1,1),'조회종료':pd.Timestamp(2026,1,31)} for k in ('자가사용','폐기현황')])],ignore_index=True)
+    x['adjustment']=pd.concat([x['adjustment'],pd.DataFrame({'거래일':[pd.Timestamp('2026-01-20')],'창고명':['매장'],'수량':[-5]})],ignore_index=True)
+    x['self_use']=pd.DataFrame({'거래일':[pd.Timestamp('2026-01-20')],'창고명':['매장'],'수량':[2]})
+    x['disposal']=pd.DataFrame({'거래일':[pd.Timestamp('2026-01-20')],'수량':[3]})
+    r=store_diagnostics(d,x,cfg,2026,(1,1)).set_index('매장').loc['매장']
+    assert r['금년 기타 재고조정']==-5
+    assert r['금년 창고확인 폐기']==0
+    assert r['금년 계산재고']==43
+    assert r['금년 재고차이']==7
+
+def test_v262_layout_and_six_kpis():
+    root=Path(__file__).resolve().parents[1]
+    view=ast.parse((root/'core/executive_view_v26.py').read_text())
+    diag=ast.parse((root/'core/executive_diagnosis_v26.py').read_text())
+    def headers(tree):
+        return [n.args[0].value for n in ast.walk(tree) if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='subheader' and n.args and isinstance(n.args[0],ast.Constant)]
+    assert [h[:2] for h in headers(view)+headers(diag)]==['1.','2.','3.','4.','5.']
+    for tree in (view,diag):
+        assert not any(isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='caption' for n in ast.walk(tree))
+    kpi=next(n for n in diag.body if isinstance(n,ast.FunctionDef) and n.name=='render_kpis')
+    assert sum(isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='metric' for n in ast.walk(kpi))==6
+    assert 'TEST v2.6.2' in (root/'app.py').read_text()
+
+def test_v262_hq_and_raw_gap():
+    d,x,cfg=fixture()
+    extra=[{'자료':k,'상태':'읽음','조회시작':pd.Timestamp(2026,1,1),'조회종료':pd.Timestamp(2026,1,31)} for k in ('매입현황','자가사용','폐기현황')]
+    d['manifest']=pd.concat([d['manifest'],pd.DataFrame(extra)],ignore_index=True)
+    x['purchase']=pd.DataFrame({'거래일':[pd.Timestamp('2026-01-10')],'수량':[100]})
+    x['self_use']=pd.DataFrame(columns=['거래일','창고명','수량'])
+    x['disposal']=pd.DataFrame(columns=['거래일','수량'])
+    # Existing 20 + 90 - 60 = 50 matches the store's recorded closing stock.
+    r=store_diagnostics(d,x,cfg,2026,(1,1)).set_index('매장')
+    assert r.loc['매장','금년 단순 재고차이']==0
+    assert r.loc['매장','금년 재고차이']==0
+    assert r.loc['HQ','금년 매입']==100
+    assert r.loc['HQ','금년 계산재고']==10
+    assert r.loc['HQ','금년 재고차이']==-10

@@ -1811,7 +1811,8 @@ def render_store_tab(
 
 
 st.title(SELECTED_SCREEN)
-st.caption("ERP 매입·매출, 사업계획 달성 현황과 연말 예상 매출을 분석합니다.")
+if SELECTED_SCREEN != "이사님 요청사항":
+    st.caption("ERP 매입·매출, 사업계획 달성 현황과 연말 예상 매출을 분석합니다.")
 
 try:
     cfg=settings(); revision=make_revision(DATA_ROOT, cfg)

@@ -24,11 +24,24 @@ def store_diagnostics(d,x,cfg,year,months):
         closing=snapshot(d,x['stock'],hi)
         sales=period(x['sales'],lo,hi);proxy=period(x['proxy_sales'],lo,hi)
         adj=period(x['adjustment'],lo,hi);t=period(x['transfer'],lo,hi)
+        purchase=period(x.get('purchase',pd.DataFrame()),lo,hi).copy()
+        if '창고명' not in purchase:purchase['창고명']=hq
+        else:purchase['창고명']=purchase['창고명'].fillna('').replace('',hq)
         direct=routes(t,hq)[0];inc=by_store(t,'입고창고명');out=by_store(t,'출고창고명')
+        other_adj=period(x.get('other_adjustment',adj.loc[~(adj['창고명'].map(UNRECORDED)&adj['수량'].lt(0))] if not adj.empty else adj),lo,hi)
+        su=period(x.get('self_use',pd.DataFrame()),lo,hi)
+        disp=period(x.get('disposal',pd.DataFrame()),lo,hi)
+        # No warehouse allocation is invented for disposal records without a warehouse.
+        jan=period(sales,lo,lo) if months[0]==1 else sales.iloc[:0]
         fields={'ERP 판매':(by_store(sales),ok(d,'sales',lo,hi)),
                 '조정판매':(by_store(proxy),ok(d,'adjustment',lo,hi)),
                 '본사공급':(by_store(direct,'입고창고명'),ok(d,'transfer',lo,hi)),
+                '매입':(by_store(purchase),'purchase' in x and ok(d,'purchase',lo,hi)),
                 '이동입고':(inc,ok(d,'transfer',lo,hi)),'이동출고':(out,ok(d,'transfer',lo,hi)),
+                '기타 재고조정':(by_store(other_adj),ok(d,'adjustment',lo,hi)),
+                '자가사용':(by_store(su), 'self_use' in x and ok(d,'self_use',lo,hi)),
+                '창고확인 폐기':(by_store(disp), 'disposal' in x and ok(d,'disposal',lo,hi)),
+                '기초일 ERP 판매':(by_store(jan),ok(d,'sales',lo,hi) and months[0]==1),
                 '기초재고':(by_store(opening,value='재고수량') if opening is not None else pd.Series(dtype=float),opening is not None),
                 '기말재고':(by_store(closing,value='재고수량') if closing is not None else pd.Series(dtype=float),closing is not None)}
         for s,_ in fields.values():active.update(s[s.fillna(0).ne(0)].index)
@@ -44,9 +57,17 @@ def store_diagnostics(d,x,cfg,year,months):
         z.loc[special,p+' 판매']=known.loc[special]
         # Keep any actual ERP transactions as well, if present, without inventing a count.
         actual=z.loc[special,p+' ERP 판매'];z.loc[special,p+' 판매']=z.loc[special,p+' 판매'].add(actual.where(actual.ne(0)),fill_value=0)
-        z[p+' 판매가능 참고']=z[p+' 기초재고']+z[p+' 이동입고']-z[p+' 이동출고']
-        z.loc[z.index==hq,p+' 판매가능 참고']=np.nan # HQ purchases not assigned in this view.
+        # For shops without direct purchase data, the established HQ receiving rule assigns no purchases.
+        buy=z[p+' 매입'].copy()
+        # Raw purchase exports have no warehouse field; all such purchases belong to HQ.
+        if '창고명' not in x.get('purchase',pd.DataFrame()):
+            buy.loc[z.index!=hq]=0
+        z[p+' 판매가능 참고']=z[p+' 기초재고']+buy+z[p+' 이동입고']-z[p+' 이동출고']
         z[p+' 판매율']=z[p+' 판매']/z[p+' 판매가능 참고'].where(z[p+' 판매가능 참고'].gt(0))*100
+        z[p+' 기타 순이동']=z[p+' 이동입고']-z[p+' 이동출고']-z[p+' 본사공급']
+        z[p+' 계산재고']=z[p+' 판매가능 참고']-z[p+' 판매']+z[p+' 기타 재고조정']-z[p+' 자가사용']-z[p+' 창고확인 폐기']
+        z[p+' 재고차이']=z[p+' 기말재고']-z[p+' 계산재고']
+        z[p+' 단순 재고차이']=z[p+' 기말재고']-(z[p+' 기초재고']+z[p+' 본사공급']-z[p+' 판매'])
     z['판매 증감']=z['금년 판매']-z['전년 판매']
     z['ERP 판매 증감']=z['금년 ERP 판매']-z['전년 ERP 판매']
     return z.reset_index()
@@ -100,30 +121,29 @@ def delta(v,prior,unit='개'):
 
 def render_kpis(st,cur,prev,summary,year,b):
     c=st.columns(3)
-    c[0].metric('금년 ERP 매출액',fmt(cur['ERP 매출액'],'원'),delta(cur['ERP 매출액'],prev['ERP 매출액'],'원'))
-    c[1].metric('금년 판매수량 (조정 포함)',fmt(summary['판매(조정포함)']));c[1].caption('확인 ERP + 조정판매')
-    c[2].metric('ERP 판매수량 증감',fmt(cur['ERP 판매']-prev['ERP 판매']),delta(cur['ERP 판매'],prev['ERP 판매']));c[2].caption('동일 ERP 기준')
-    c=st.columns(3);c[0].metric('당기 매입수량',fmt(cur['매입']),delta(cur['매입'],prev['매입']));c[1].metric(f'{b}월 말 전산재고',fmt(cur['기말재고']))
-    q=summary['판매(조정포함)'];a=cur['판매가능수량'];c[2].metric('판매율 (수량)',f'{q/a*100:.1f}%' if pd.notna(q) and pd.notna(a) and a>0 else '—')
+    c[0].metric('금년 ERP 판매금액',fmt(cur['ERP 매출액'],'원'))
+    c[1].metric('전년 대비 판매금액 증감',fmt(cur['ERP 매출액']-prev['ERP 매출액'],'원'),delta(cur['ERP 매출액'],prev['ERP 매출액'],'원'))
+    c[2].metric('금년 판매수량 (조정 포함)',fmt(summary['판매(조정포함)']))
+    c=st.columns(3)
+    c[0].metric('전년 대비 판매수량 증감 (ERP)',fmt(cur['ERP 판매']-prev['ERP 판매']),delta(cur['ERP 판매'],prev['ERP 판매']))
+    c[1].metric(f'{b}월 말 전산재고',fmt(cur['기말재고']))
+    q=summary['판매(조정포함)'];a=cur['판매가능수량'];c[2].metric('판매율',f'{q/a*100:.1f}%' if pd.notna(q) and pd.notna(a) and a>0 else '—')
 
 def render_diagnosis(st,d,x,m,cfg,year,months):
     a,b=months;hq=cfg['hq_warehouse'];z=store_diagnostics(d,x,cfg,year,months)
     amt,states=store_sales_amounts(d,x,year,months)
-    st.subheader('매장별 판매금액 · 전년 대비')
-    st.caption(f'{year-1}년 / {year}년 {a}~{b}월 · ERP 합계(VAT 포함)')
+    st.subheader('2. 매장별 판매금액 비교 (ERP)')
     if amt.empty:st.info('판매금액 자료 없음')
     else:st.plotly_chart(comparison_bars(amt,year,True),width='stretch',theme=None,key='exec_v26_amount',config={'displayModeBar':False})
-    st.caption('조정판매 금액은 미확인으로 제외. 조회 불완전 시 증감 미산출.')
-    st.subheader('어느 매장이 판매 감소에 영향을 주었나?')
+    st.subheader('3. 어느 매장이 판매 감소에 영향을 주었나? (ERP)')
     comparable=z.loc[~z['매장'].map(UNRECORDED)&z['ERP 판매 증감'].notna()].copy()
     comparable=comparable[comparable['ERP 판매 증감'].ne(0)]
     if not comparable.empty:
         worst=comparable.sort_values('ERP 판매 증감').iloc[0];net=comparable['ERP 판매 증감'].sum();gross=-comparable['ERP 판매 증감'].clip(upper=0).sum()
         if worst['ERP 판매 증감']<0:st.markdown(f"**최대 감소 창고: {worst['매장']} · {worst['ERP 판매 증감']:+,.0f}개** (비교 가능 창고의 총 감소 {gross:,.0f}개 중 {-worst['ERP 판매 증감']/gross*100:.1f}%)")
-        st.caption(f'비교 가능한 창고의 순증감 {net:+,.0f}개 · ERP 동등 기준; 조정판매 매장 제외')
         st.plotly_chart(delta_chart(comparable,'매장','ERP 판매 증감','개'),width='stretch',theme=None,key='exec_v26_delta',config={'displayModeBar':False})
     else:st.info('비교 가능한 판매 증감 기록 없음')
-    st.subheader('왜 덜 팔렸나? · 매장별 원인 점검')
+    st.subheader('4. 왜 덜 팔렸나?')
     names=z['매장'].tolist()
     if names:
         default=comparable.sort_values('ERP 판매 증감')['매장'].iloc[0] if not comparable.empty else names[0]
@@ -132,38 +152,46 @@ def render_diagnosis(st,d,x,m,cfg,year,months):
         c[0].metric('확인 판매수량',fmt(r['금년 판매']),delta(r['금년 판매'],r['전년 판매']) if not UNRECORDED(store) else None)
         c[1].metric('본사 공급수량',fmt(r['금년 본사공급']),delta(r['금년 본사공급'],r['전년 본사공급']))
         c[2].metric('기말 전산재고',fmt(r['금년 기말재고']),delta(r['금년 기말재고'],r['전년 기말재고']))
-        if pd.isna(r['전년 기말재고']):c[2].caption('전년 동월 말 스냅샷 없음')
         c=st.columns(2)
-        c[0].metric('판매가능 참고수량',fmt(r['금년 판매가능 참고']),delta(r['금년 판매가능 참고'],r['전년 판매가능 참고']))
-        rate=r['금년 판매율'];old=r['전년 판매율'];c[1].metric('참고 판매율',f'{rate:.1f}%' if pd.notna(rate) else '—',f'{rate-old:+.1f}%p' if pd.notna(rate) and pd.notna(old) and not UNRECORDED(store) else None)
-        st.caption('참고 판매가능수량 = 기초재고 + 전체 이동입고 − 전체 이동출고. 기타 조정·자가사용·폐기 및 직접 매입은 별도이며 본사에는 이 참고지표를 적용하지 않습니다.')
-        measures=['기초재고','본사공급','판매','기말재고'];lab=['기초재고','본사 공급','확인 판매','기말 전산재고']
+        c[0].metric('판매가능수량',fmt(r['금년 판매가능 참고']),delta(r['금년 판매가능 참고'],r['전년 판매가능 참고']))
+        rate=r['금년 판매율'];old=r['전년 판매율'];c[1].metric('판매율',f'{rate:.1f}%' if pd.notna(rate) else '—',f'{rate-old:+.1f}%p' if pd.notna(rate) and pd.notna(old) and not UNRECORDED(store) else None)
+        measures=['기초재고','매입','본사공급','기타 순이동','판매가능 참고','판매','기타 재고조정','자가사용','창고확인 폐기','계산재고','기말재고'];lab=['기초재고','매입','본사 공급','기타 순이동','판매가능수량','판매수량','기타 재고조정','자가사용','창고확인 폐기','계산재고','기말 전산재고']
         bars=pd.DataFrame({'항목':lab,'전년':[r['전년 '+k] for k in measures],'금년':[r['금년 '+k] for k in measures]});bars['증감']=bars['금년']-bars['전년']
-        if UNRECORDED(store):bars.loc[bars['항목'].eq('확인 판매'),'증감']=np.nan
+        # Keep the chart compact: zero-only ancillary rows can be omitted.
+        ancillary=bars['항목'].isin(['매입','기타 순이동','자가사용','창고확인 폐기'])
+        bars=bars.loc[~(ancillary & bars[['전년','금년']].fillna(0).eq(0).all(axis=1))]
+        if UNRECORDED(store):bars.loc[bars['항목'].isin(['판매수량','계산재고']),'증감']=np.nan
         st.plotly_chart(comparison_bars(bars,year),width='stretch',theme=None,key='exec_v26_supply',config={'displayModeBar':False})
-        st.caption('본사 공급은 본사→해당 창고의 순이동량. 기초재고와 전체 이동 입·출고는 상세 분석에서 확인 가능. 공급량만으로 품절이나 판매 부진 원인을 확정할 수 없습니다.')
+        calc=r['금년 계산재고'];gap=r['금년 재고차이']
+        gap_text='—' if pd.isna(gap) else f'{gap:+,.0f}개'
+        st.markdown(f'**계산재고 {fmt(calc)} · 전산재고 {fmt(r["금년 기말재고"])} · 재고 차이(전산−계산) {gap_text}**')
+        simple=r['금년 단순 재고차이']
+        if store!=hq and pd.notna(simple):
+            st.markdown(f'**기초재고 + 본사 공급 − 판매:** {fmt(r["금년 기초재고"]+r["금년 본사공급"]-r["금년 판매"])} · 전산과 차이 **{simple:+,.0f}개**')
+        if pd.notna(gap):
+            jan=r['금년 기초일 ERP 판매']
+            if gap!=0 and pd.notna(jan) and abs(gap-jan)<1e-8:
+                st.markdown(f'1월 1일 판매 {jan:,.0f}개와 차이 일치 (조회 시점 확인 필요)')
+        else:
+            st.markdown('**수불 차이 산출 불가:** 일부 수불 자료 또는 재고 스냅샷 미확인')
         v=visitor_effect(d,x,cfg,store,year,months,names)
         if v:
-            c=st.columns(2);c[0].metric('입장객 (대응월)',fmt(v['cv'],'명'),delta(v['cv'],v['pv'],'명'));c[1].metric('입장객 천 명당 판매',f"{v['cr']:,.1f}개",f"{v['cr']-v['pr']:+,.1f}개")
+            c=st.columns(2);c[0].metric(f'입장객 (동일 {v["months"]}개월)',fmt(v['cv'],'명'),delta(v['cv'],v['pv'],'명'));c[1].metric('입장객 천 명당 판매',f"{v['cr']:,.1f}개",f"{v['cr']-v['pr']:+,.1f}개")
             effects=pd.DataFrame({'항목':['입장객 변화분','고객당 판매 변화분'],'증감':[v['traffic'],v['efficiency']]})
             st.plotly_chart(delta_chart(effects,'항목','증감','개'),width='stretch',theme=None,key='exec_v26_visitor',config={'displayModeBar':False})
-            st.caption(f"{v['facility']} · 전년/금년 모두 입장객과 ERP 판매가 확인된 동일 {v['months']}개월. 두 효과의 합은 해당 대응월 판매 증감 {v['cq']-v['pq']:+,.0f}개이며 인과관계 확정이 아닌 산술 분해입니다.")
-        else:st.caption('입장객 대응 자료 없음 또는 조정판매 매장: 고객 대비 판매 비교 제외.')
-        if UNRECORDED(store):st.caption('조정판매는 확인된 감소량이며 실제 판매월 및 전년 동등 자료가 불명확합니다.')
-        elif pd.notna(r['금년 판매']) and pd.notna(r['전년 판매']) and r['금년 판매']<r['전년 판매']:
+        if not UNRECORDED(store) and pd.notna(r['금년 판매']) and pd.notna(r['전년 판매']) and r['금년 판매']<r['전년 판매']:
             notes=[]
             if v and v['cv']<v['pv']:notes.append('대응월 입장객 감소')
             if v and v['cr']<v['pr']:notes.append('대응월 고객당 판매 감소')
             if pd.notna(r['금년 본사공급']) and pd.notna(r['전년 본사공급']) and r['금년 본사공급']<r['전년 본사공급']:notes.append('본사 공급 감소')
             if pd.notna(r['금년 기말재고']) and r['금년 기말재고']>0:notes.append('기말 재고 잔존')
             if notes:st.markdown('**확인할 단서:** '+ ' · '.join(notes))
-    st.subheader('어떤 품목이 문제인가?')
+    st.subheader('5. 어떤 품목이 문제인가?')
     pick=st.selectbox('품목 분석 범위',['전체']+names,key='exec_v26_rank_store')
-    mode=st.radio('순위 기준',['판매 감소 TOP 10','판매 증가 TOP 10','판매량 TOP 10','잔여재고 TOP 10'],horizontal=True,key='exec_v26_rank_mode')
+    mode=st.radio('순위 기준 (증감은 ERP 판매 기준)',['판매 감소 TOP 10','판매 증가 TOP 10','판매량 TOP 10','잔여재고 TOP 10'],horizontal=True,key='exec_v26_rank_mode')
     r=product_ranking(d,x,m,year,months,hq,None if pick=='전체' else pick)
     if mode.startswith('판매 감소') or mode.startswith('판매 증가'):
         k='판매 증감';r=r[r[k].lt(0)] if mode.startswith('판매 감소') else r[r[k].gt(0)];r=r.sort_values(k,ascending=mode.startswith('판매 감소')).head(10)
-        st.caption('동일 ERP 판매 기준. 전년 조정자료 미확보로 조정판매 증감은 비교하지 않습니다.')
         if not r.empty:st.plotly_chart(delta_chart(r,'항목',k,'개'),width='stretch',theme=None,key='exec_v26_rank_delta',config={'displayModeBar':False})
     else:
         k='확인 판매' if mode.startswith('판매량') else '기말재고';r=r[r[k].gt(0)].nlargest(10,k)
