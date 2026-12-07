@@ -5,7 +5,7 @@ import streamlit as st
 import plotly.graph_objects as go
 from .executive_flow import (prices,selected,yearly,comparison,rankings,period,routes,snapshot,total,ok,UNRECORDED,report_sales,flow_balance)
 from .product_flow_view import render_product_flow
-from .executive_flow_charts import render_warehouse_and_monthly
+from .executive_flow_charts import render_sales_comparisons
 
 
 def fmt(v,money=False):
@@ -54,7 +54,6 @@ def aggregate_stores(sc):
 
 
 def render_executive(d,cfg,year,months):
-    st.caption('연초 재고 → 매입 → 매장 배분 → 판매 → 잔여재고')
     if st.radio('화면',['임원 보고','기존 ERP 수불 상세 (조정판매 재분류 전)'],horizontal=True,key='exec_mode_v22')!='임원 보고':
         render_product_flow(d,cfg,year,months);return
     m=d['master'];cats=sorted(v for v in m['대분류'].dropna().unique() if v)
@@ -73,21 +72,18 @@ def render_executive(d,cfg,year,months):
     st.caption(f'{len(m):,}개 품목 · 종합 흐름 1~{b}월 / 상세 {a}~{b}월 · ERP 합계(VAT 포함), 매입액 미기재 제외, 수량 유지. 재고 원가는 최신 마스터 기준 참고 평가이며 FIFO 확정원가가 아닙니다.')
     cur=yearly(d,x,year,b,hq);prev=yearly(d,x,year-1,b,hq)
     sales_report,partial=report_sales(d,x,year,b,cur)
-    st.subheader('종합 수불 흐름');flow({**cur,**sales_report},year,b,partial)
-    c=st.columns(3);delta=cur['ERP 판매']-prev['ERP 판매'];rate=(cur['ERP 판매']/prev['ERP 판매']-1)*100 if prev['ERP 판매']>0 else np.nan
-    c[0].metric('전년 ERP 판매',fmt(prev['ERP 판매']));c[1].metric('금년 ERP 판매',fmt(cur['ERP 판매']),delta=None if pd.isna(rate) else f'{delta:+,.0f}개 ({rate:+.1f}%)');c[2].metric('금년 조정판매',fmt(cur['조정판매']))
-    st.caption('소노캄·웰리힐리는 재고조정 감소분만 판매 추정으로 반영합니다. 증가 조정은 기타 재고조정에 남깁니다. 실제 판매월·매출액은 미확인입니다. 전년 조정자료가 없는 경우 ERP 판매끼리만 비교합니다.')
+    summary={**cur,**sales_report}
+    _,residual=flow_balance(summary)
+    if pd.isna(residual):
+        balance_note='일부 수불자료 또는 기말 전산재고가 없어 최종 차이를 산출할 수 없습니다.'
+    else:
+        calculated=summary['기말재고']+residual
+        direction='계산재고가 전산재고보다 '+f'{abs(residual):,.0f}개 '+('많습니다.' if residual>0 else '적습니다.') if residual else '계산재고와 전산재고가 일치합니다.'
+        balance_note=f'계산재고 {fmt(calculated)} / {b}월 말 전산재고 {fmt(summary["기말재고"])} → 미설명 차이 {residual:+,.0f}개. {direction}'
+    st.info('연초 기초재고와 당기 매입에 판매수량(조정판매 포함), 기타 재고조정, 자가사용 및 폐기를 반영한 수불입니다. '+balance_note+(' 일부 판매자료 미확인으로 잠정 수량입니다.' if partial else ''))
+    st.subheader('종합 수불 흐름');flow(summary,year,b,partial)
     lo=pd.Timestamp(year,a,1);hi=pd.Timestamp(year,b,1)+pd.offsets.MonthEnd(0)
-    adj=period(x['adjustment'],pd.Timestamp(year,1,1),hi);proxy=period(x['proxy_sales'],pd.Timestamp(year,1,1),hi)
-    if not adj.empty:
-        special=adj[adj['창고명'].map(UNRECORDED)]
-        if not special.empty:
-            lines=[]
-            for w,z in special.groupby('창고명'):
-                v=proxy[proxy['창고명'].eq(w)] if not proxy.empty else proxy
-                dates=', '.join(z['거래일'].dt.strftime('%m/%d').drop_duplicates().sort_values());lines.append(f'{w} {dates}: {fmt(total(v,"수량"))}')
-            st.caption('조정 기록: '+' · '.join(lines)+' (조정일 기준, 이후 판매 미확인)')
-    render_warehouse_and_monthly(st,d,x,year,b,hq,{**cur,**sales_report})
+    render_sales_comparisons(st,d,x,year,months)
     # Only one optional detail surface remains.
     st.subheader('상세 분석')
     mode=st.selectbox('확인할 자료',['선택 안 함','월별 전년 비교','매장별 배분·판매','매장별 월별 비교','품목별 순위','재고조정 상세','입고 상세','창고이동 상세','ERP 판매 상세','현재고 상세','종합 비교'],key='exec_detail_v22')
