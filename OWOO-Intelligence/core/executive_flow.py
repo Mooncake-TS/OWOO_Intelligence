@@ -39,8 +39,15 @@ def selected(d,codes,ref):
             g=pd.to_numeric(x.get('합계',pd.Series(np.nan,index=x.index)),errors='coerce')
             n=pd.to_numeric(x.get('공급가액',pd.Series(np.nan,index=x.index)),errors='coerce')
             tax=pd.to_numeric(x.get('부가세',pd.Series(np.nan,index=x.index)),errors='coerce')
-            x['ERP금액']=g.where(g.notna(),n+tax)
+            x['ERP금액']=g if k=='purchase' else g.where(g.notna(),n+tax)
         out[k]=valued(x,ref,'재고수량' if k=='stock' else '수량')
+    adj=out['adjustment'].copy()
+    mask=adj['창고명'].map(UNRECORDED)&adj['수량'].lt(0) if not adj.empty else pd.Series(False,index=adj.index,dtype=bool)
+    proxy=adj.loc[mask].copy()
+    if '수량' in proxy:proxy['수량']=-proxy['수량']
+    if '참고원가' in proxy:proxy['참고원가']=-proxy['참고원가']
+    out['proxy_sales']=proxy
+    out['other_adjustment']=adj.loc[~mask].copy()
     return out
 
 def ok(d,k,lo,hi):return k not in d.get('blocked',set()) and coverage(d['manifest'],FOLDERS[k],lo,hi)
@@ -81,6 +88,10 @@ def yearly(d,x,y,endmonth,hq):
     # Report known amounts and explicitly expose incomplete valuations.
     def missing(f,c):return int(f[c].isna().sum()) if f is not None and c in f else (0 if f is not None and f.empty else np.nan)
     a.update({'매입액 누락행':missing(period(x['purchase'],lo,hi),'ERP금액'),'매출액 누락행':missing(period(x['sales'],lo,hi),'ERP금액'),'기초 원가 누락행':missing(start,'참고원가'),'기말 원가 누락행':missing(end,'참고원가'),'공급 원가 누락행':missing(period(out,lo,hi),'참고원가'),'판매 원가 누락행':missing(period(x['sales'],lo,hi),'참고원가')})
+    a['조정판매']=measure(d,x['proxy_sales'],'adjustment',lo,hi)
+    a['조정(판매제외)']=measure(d,x['other_adjustment'],'adjustment',lo,hi)
+    a['판매(조정포함)']=a['ERP 판매']+a['조정판매']
+    a['판매율(조정포함)(%)']=ratio(a['판매(조정포함)'],a['기초재고']+a['매입'])
     a['판매가능수량']=a['기초재고']+a['매입'];a['판매가능원가(참고)']=a['기초 참고원가']+a['실제 매입액'];a['ERP 판매율(%)']=ratio(a['ERP 판매'],a['판매가능수량'])
     if end is None:a.update({'본사 기말':np.nan,'매장 기말':np.nan})
     elif end.empty:a.update({'본사 기말':0,'매장 기말':0})
@@ -107,7 +118,7 @@ def comparison(d,x,year,months,hq,stores=False):
                 def filt(f,c):return f[f[c].eq(w)] if w is not None and c in f else f
                 sx=filt(s,'창고명');txin=filt(t,'입고창고명');txout=filt(t,'출고창고명')
                 xx={'매입':(p,'purchase','수량'),'매입액':(p,'purchase','ERP금액')} if w is None else {}
-                xx.update({'본사공급':(filt(out,'입고창고명'),'transfer','수량'),'공급 참고원가':(filt(out,'입고창고명'),'transfer','참고원가'),'본사반품':(filt(back,'출고창고명'),'transfer','수량'),'ERP 판매':(sx,'sales','수량'),'ERP 매출액':(sx,'sales','ERP금액'),'재고조정':(filt(adj,'창고명'),'adjustment','수량')})
+                xx.update({'본사공급':(filt(out,'입고창고명'),'transfer','수량'),'공급 참고원가':(filt(out,'입고창고명'),'transfer','참고원가'),'ERP 판매':(sx,'sales','수량'),'ERP 매출액':(sx,'sales','ERP금액'),'재고조정':(filt(adj,'창고명'),'adjustment','수량'),'조정판매':(filt(x['proxy_sales'],'창고명'),'adjustment','수량'),'기타 재고조정':(filt(x['other_adjustment'],'창고명'),'adjustment','수량')})
                 if w is not None:xx.update({'전체 이동입고':(txin,'transfer','수량'),'전체 이동출고':(txout,'transfer','수량')})
                 else:xx.update({'이동 경로합계':(t,'transfer','수량'),'매장간 이동':(other,'transfer','수량')})
                 for label,(f,k,c) in xx.items():
@@ -119,7 +130,14 @@ def comparison(d,x,year,months,hq,stores=False):
                     if w is None and k in ('purchase','sales','transfer'):
                         r[prefix+label+' 관측합계']=total(obs,c) if not obs.empty else np.nan
                         r[prefix+k+' 조회상태']='조회확인' if completeness[(y,ma,k)] else '조회불완전' 
-            if w is not None:r['판매 상태']='ERP 미집계' if UNRECORDED(w) else '전년 기록 없음/비교불가' if not (r['전년 ERP 판매']>0) else 'ERP 조회 기준'
+                special=w is not None and UNRECORDED(w)
+                est=r[prefix+'조정판매']
+                if special:
+                    # No count event in a month is unknown actual sales, not zero sales.
+                    event=period(filt(adj,'창고명'),lo,hi)
+                    r[prefix+'판매(조정포함)']=est if not event.empty else np.nan
+                else:r[prefix+'판매(조정포함)']=r[prefix+'ERP 판매']+(0 if w is not None else est)
+            if w is not None:r['판매 상태']='조정일 기준 추정 · 실제 판매월 미상' if UNRECORDED(w) else '전년 기록 없음/비교불가' if not (r['전년 ERP 판매']>0) else 'ERP 조회 기준'
             rows.append(r)
     z=pd.DataFrame(rows)
     return diff_cols(z,[c[3:] for c in z if c.startswith('전년 ') and not c.endswith(('조회상태','누락행','관측합계'))]) if not z.empty else z
@@ -136,6 +154,16 @@ def rankings(d,x,master,y,months,hq,store=None):
         f=period(f,a,b);v=f.groupby(CODE)[col].agg(lambda s:s.sum(min_count=1) if col=='ERP금액' else s.sum() if s.notna().all() else np.nan) if not f.empty else pd.Series(dtype=float)
         m[label]=v.reindex(m.index,fill_value=0)
         if col=='ERP금액':m[label+' 누락행']=(f.groupby(CODE)[col].apply(lambda s:s.isna().sum()) if not f.empty else pd.Series(dtype=float)).reindex(m.index,fill_value=0)
+    for label,a,b in [('전년',priorlo,priorhi),('금년',lo,hi)]:
+        f=x['proxy_sales'];f=f[f['창고명'].eq(store)] if store is not None and not f.empty else f
+        raw=x['adjustment'];raw=raw[raw['창고명'].eq(store)] if store is not None and not raw.empty else raw
+        observed=ok(d,'adjustment',a,b)
+        z=period(f,a,b)
+        v=z.groupby(CODE)['수량'].sum() if not z.empty else pd.Series(dtype=float)
+        m[label+' 조정판매']=v.reindex(m.index,fill_value=0) if observed else np.nan
+        if store is not None and UNRECORDED(store):
+            m[label+' 판매(조정포함)']=m[label+' 조정판매'] if observed and not period(raw,a,b).empty else np.nan
+        else:m[label+' 판매(조정포함)']=m[label+' 판매']+(0 if store is not None else m[label+' 조정판매'])
     end=snapshot(d,x['stock'],hi)
     if end is not None and store is not None and not end.empty:end=end[end['창고명'].eq(store)]
     for label,c in [('기말재고','재고수량'),('기말 참고원가','참고원가')]:
