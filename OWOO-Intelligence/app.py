@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parent
 st.set_page_config(page_title='OWOO-THEME | 통합 대시보드', page_icon='📊', layout='wide', initial_sidebar_state='expanded')
 with st.sidebar:
     st.markdown('## OWOO-THEME')
-    st.caption('통합 운영 · INTELLIGENCE / MAGO · TEST v2.5.1')
+    st.caption('통합 운영 · INTELLIGENCE / MAGO · TEST v2.6')
     group = st.radio('분석 영역', list(GROUPS), key='unified_group')
     screen = st.radio('분석 메뉴', GROUPS[group], key='unified_screen_' + group)
     if st.button('공통 데이터 다시 읽기', key='unified_refresh', width='stretch'):

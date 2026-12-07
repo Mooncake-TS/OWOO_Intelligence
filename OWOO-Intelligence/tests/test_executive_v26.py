@@ -1,0 +1,29 @@
+import ast
+from pathlib import Path
+import pandas as pd
+from core.executive_diagnosis_v26 import store_diagnostics, visitor_effect, delta_chart
+
+def fixture():
+    dates=pd.to_datetime(['2025-01-15','2026-01-15']);
+    def f(names,qty,**kw):return pd.DataFrame({'거래일':dates,'창고명':names,'수량':qty,**kw})
+    x={'sales':f(['매장','매장'],[100,60]),'proxy_sales':pd.DataFrame({'거래일':[dates[1]],'창고명':['웰리힐리'],'수량':[8]}),'adjustment':pd.DataFrame({'거래일':[dates[1]],'창고명':['웰리힐리'],'수량':[-8]}),'transfer':pd.DataFrame({'거래일':dates,'출고창고명':['HQ','HQ'],'입고창고명':['매장','매장'],'수량':[110,90]}),'stock':pd.DataFrame({'기준일':pd.to_datetime(['2025-01-01','2026-01-01','2026-01-31']),'창고명':['매장']*3,'재고수량':[10,20,50]})}
+    d={'manifest':pd.DataFrame([{'자료':k,'상태':'읽음','조회시작':pd.Timestamp(y,1,1),'조회종료':pd.Timestamp(y,1,31)} for y in (2025,2026) for k in ('판매현황','창고이동','재고조정') if not(y==2025 and k=='재고조정')]),'blocked':set(),'stock':x['stock'],'visitors':pd.DataFrame({'시설명':['매장','매장'],'월':pd.to_datetime(['2025-01-01','2026-01-01']),'입장객수':[1000,800]})}
+    return d,x,{'hq_warehouse':'HQ'}
+
+def test_diagnosis_comparison_and_missing():
+    d,x,cfg=fixture();r=store_diagnostics(d,x,cfg,2026,(1,1)).set_index('매장')
+    assert r.loc['매장','ERP 판매 증감']==-40 and r.loc['매장','금년 판매가능 참고']==110
+    assert pd.isna(r.loc['매장','전년 기말재고'])
+    assert r.loc['웰리힐리','금년 판매']==8 and pd.isna(r.loc['웰리힐리','전년 판매'])
+    assert pd.isna(r.loc['웰리힐리','판매 증감'])
+    v=visitor_effect(d,x,cfg,'매장',2026,(1,1),['매장','웰리힐리'])
+    assert v['months']==1 and v['pv']==1000 and v['cv']==800
+    assert abs(v['traffic']+v['efficiency']+40)<1e-8
+    assert visitor_effect(d,x,cfg,'웰리힐리',2026,(1,1),['매장','웰리힐리']) is None
+    assert len(delta_chart(r.reset_index(),'매장','ERP 판매 증감','개').data)==1
+
+def test_v26_route():
+    root=Path(__file__).resolve().parents[1];theme=ast.parse((root/'theme_screen.py').read_text())
+    assert any(isinstance(n,ast.ImportFrom) and n.module=='core.executive_view_v26' for n in ast.walk(theme))
+    view=(root/'core/executive_view_v26.py').read_text();assert 'render_diagnosis(st,d,x,m,cfg,year,(1,b))' in view and 'render_sales_comparisons' not in view
+    assert 'TEST v2.6' in (root/'app.py').read_text()

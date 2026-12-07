@@ -11,7 +11,7 @@ import streamlit as st
 
 from core.loader import signature, settings, ROOT
 from core.shared_runtime import load_shared, load_theme_frames, make_revision
-from core.executive_view_v251 import render_executive
+from core.executive_view_v26 import render_executive
 from business_plan import render_business_plan
 from forecasting import calculate_order_recommendation, calculate_ytd_growth
 
